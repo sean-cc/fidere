@@ -79,4 +79,13 @@ jobs:
 
       - name: publish
         if: github.event_name == 'release' || inputs.dry_run == false
-        run: npm publish --provenance --access public --loglevel verbose
+        # A stale NODE_AUTH_TOKEN turns trusted publishing off: npm prefers the
+        # token in .npmrc over the OIDC exchange, and a token that does not
+        # belong to the owner is answered with 404, not 403. Publishing must
+        # start from no token at all.
+        env:
+          NODE_AUTH_TOKEN: ''
+        run: |
+          npm config delete //registry.npmjs.org/:_authToken || true
+          echo "token length now: ${#NODE_AUTH_TOKEN}"
+          npm publish --provenance --access public --loglevel verbose
