@@ -1,6 +1,6 @@
 {
   "name": "@sean-cc/fidere",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A small agent workspace in the browser, built on the pi SDK.",
   "type": "module",
   "license": "MIT",

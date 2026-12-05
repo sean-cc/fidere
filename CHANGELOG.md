@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 — 2026-12-05
+
+### Documentation
+
+The README now shows how to start a gateway instead of only describing the idea: write `~/.pi/agent/gateway.json`, run `npm start` and `npm run gateway`, message the bot, and put the chat id it reports into `allow`. It also lists the in-chat commands and says what Feishu needs on top.
+
+All six translations were brought up to date. They had been carrying neither the gateway section nor the picture bullet, except the Simplified Chinese one, which had the pre-1.2 wording.
+
+No code changed in this release.
+
 ## 1.2.0 — 2026-12-05
 
 ### Chat gateway
