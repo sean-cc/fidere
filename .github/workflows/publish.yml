@@ -67,16 +67,6 @@ jobs:
       - name: show what will be published
         run: npm pack --dry-run
 
-      # Temporary: a 404 on PUT means npm did not accept the identity, and the
-      # message does not say why. Print what the runner believes about auth.
-      - name: who is publishing
-        run: |
-          node -v && npm -v
-          npm config list
-          echo '--- .npmrc ---'; cat .npmrc 2>/dev/null || echo '(none)'
-          echo '--- ~/.npmrc ---'; cat ~/.npmrc 2>/dev/null || echo '(none)'
-          echo '--- token present? ---'; test -n "${NODE_AUTH_TOKEN:-}" && echo yes || echo no
-
       - name: publish
         if: github.event_name == 'release' || inputs.dry_run == false
         # A stale NODE_AUTH_TOKEN turns trusted publishing off: npm prefers the
@@ -87,5 +77,4 @@ jobs:
           NODE_AUTH_TOKEN: ''
         run: |
           npm config delete //registry.npmjs.org/:_authToken || true
-          echo "token length now: ${#NODE_AUTH_TOKEN}"
-          npm publish --provenance --access public --loglevel verbose
+          npm publish --provenance --access public
