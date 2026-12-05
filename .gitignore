@@ -29,3 +29,6 @@ _workspace/
 
 # 本地笔记（不入库）
 MEMORY.md
+
+# runtime logs written by `nohup npm start`
+nohup.out

@@ -1,6 +1,6 @@
 {
   "name": "@sean-cc/fidere",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "A small agent workspace in the browser, built on the pi SDK.",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "docs/*.md",
     "docs/screenshot-chat.jpg",
     "docs/screenshot-models.jpg",
+    "gateway.js",
     "guard-core.js",
     "guard.ts",
     "images.js",
@@ -24,7 +25,12 @@
     "scripts/setup.mjs",
     "scripts/start.mjs",
     "server.js",
-    "templates/"
+    "transports/",
+    "templates/",
+    "ocr.js",
+    "scripts/vision-ocr.swift",
+    "image-store.js",
+    "view-image.js"
   ],
   "keywords": [
     "agent",
@@ -66,13 +72,15 @@
     "start:awake": "caffeinate -ims node scripts/start.mjs",
     "setup": "node scripts/setup.mjs",
     "test:sdk": "node --test scripts/start-test.mjs",
-    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard",
+    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard && npm run test:gateway",
     "daemon": "node daemon.js",
     "test:daemon": "node --test scripts/daemon-test.mjs",
     "test:guard": "node --test scripts/guard-test.mjs",
-    "test:images": "node --test scripts/images-test.mjs"
+    "test:images": "node --test scripts/images-test.mjs scripts/ocr-test.mjs scripts/image-store-test.mjs scripts/view-image-test.mjs",
+    "gateway": "node gateway.js",
+    "test:gateway": "node --test scripts/gateway-test.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.2"
+    "@earendil-works/pi-coding-agent": "^1.8.0"
   }
 }

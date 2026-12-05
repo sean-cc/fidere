@@ -46,6 +46,7 @@ const state = {
   // Directory this fidere was launched in. Sessions are listed from every
   // project, so the UI needs to know which ones belong to "here".
   workspace: null,        // { cwd, name } from /api/workspace
+  version: null,          // /api/version response; fetched once, shown in About
   slash: {
     open: false,
     mode: 'commands',    // commands | models | skills | prompts
@@ -252,6 +253,125 @@ $('#taskList').addEventListener('click', async (e) => {
   // without the user having to reopen the panel.
   setTimeout(renderTasks, 2500);
   setTimeout(renderTasks, 8000);
+});
+
+// ── Version / About ───────────────────────────────────────────────────────
+// One GET of /api/version feeds both the sidebar footer and the About panel.
+// The server computes the payload once per process, so caching it here for the
+// life of the page is no more stale than a page reload would be.
+const btnVersion = $('#btnVersion');
+const sidebarVersion = $('#sidebarVersion');
+
+function formatVersionTime(iso) {
+  const ms = Date.parse(iso || '');
+  if (Number.isNaN(ms)) return '';
+  try {
+    return new Intl.DateTimeFormat(getLocale(), {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString();
+  }
+}
+
+function formatUptime(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m`;
+  return `${total}s`;
+}
+
+async function loadVersion() {
+  if (state.version) return state.version;
+  try {
+    state.version = await apiJSON('GET', 'api/version');
+  } catch (err) {
+    // Don't cache a failure: a reload may well succeed, and a retry after the
+    // server comes back should not be blocked by a stale error.
+    return { error: err.message };
+  }
+  return state.version;
+}
+
+// The footer shows only the release number. The full `git describe` string
+// (v1.1.2-7-g94d201e) lives in the panel: it is useful when debugging, but too
+// long for a footer and meaningless to someone who installed from npm.
+async function renderSidebarVersion() {
+  if (!sidebarVersion) return;
+  const info = await loadVersion();
+  if (info.error || !info.version) return;
+  sidebarVersion.textContent = `Fidere v${info.version}`;
+  const build = info.git ? `${info.git.describe}${info.git.dirty ? ' *' : ''}` : '';
+  if (btnVersion) {
+    btnVersion.title = build ? `${t('about.open')} · ${build}` : `${t('about.open')} · v${info.version}`;
+  }
+}
+
+function aboutRow(label, value) {
+  return `<div class="about-row">
+      <span class="about-label">${escapeHtml(label)}</span>
+      <span class="about-value">${escapeHtml(value == null || value === '' ? '—' : String(value))}</span>
+    </div>`;
+}
+
+async function renderAbout() {
+  const body = $('#aboutBody');
+  if (!body) return;
+  const info = await loadVersion();
+  if (info.error) {
+    body.innerHTML = `<div class="modal-empty">${escapeHtml(t('about.error'))}</div>`;
+    return;
+  }
+
+  const rows = [aboutRow(t('about.version'), info.version)];
+
+  if (info.git) {
+    const build = info.git.dirty
+      ? `${info.git.describe} · ${t('about.dirty')}`
+      : info.git.describe;
+    rows.push(aboutRow(t('about.build'), build));
+    rows.push(aboutRow(t('about.commit'), [info.git.commit, formatVersionTime(info.git.date)].filter(Boolean).join(' · ')));
+  } else {
+    // Published install: there is no checkout, only the released version.
+    rows.push(aboutRow(t('about.build'), `v${info.version}`));
+  }
+
+  rows.push(aboutRow(t('about.sdk'), info.sdk));
+  rows.push(aboutRow(t('about.node'), info.node));
+  rows.push(aboutRow(t('about.server'), `${info.host || '—'}:${info.port ?? '—'} · pid ${info.pid ?? '—'}`));
+  rows.push(aboutRow(t('about.workspace'), info.cwd));
+
+  const started = Date.parse(info.startedAt || '');
+  const uptime = Number.isNaN(started) ? '' : formatUptime(Date.now() - started);
+  rows.push(aboutRow(t('about.started'),
+    [formatVersionTime(info.startedAt), uptime].filter(Boolean).join(' · ')));
+
+  body.innerHTML = `<div class="about-list">${rows.join('')}</div>`;
+}
+
+async function openAbout() {
+  const modal = $('#aboutModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  await renderAbout();
+  $('#btnAboutClose')?.focus();
+}
+
+function closeAbout() {
+  $('#aboutModal')?.classList.add('hidden');
+}
+
+btnVersion?.addEventListener('click', openAbout);
+$('#btnAboutClose')?.addEventListener('click', closeAbout);
+$('#aboutModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'aboutModal') closeAbout();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#aboutModal')?.classList.contains('hidden')) closeAbout();
 });
 
 // ── Sign-in gate ──────────────────────────────────────────────────────────
@@ -3278,6 +3398,8 @@ async function init() {
   try {
     // Which project this server runs in: the session list spans all of them.
     state.workspace = await apiJSON('GET', 'api/workspace').catch(() => null);
+    // The footer version is cosmetic: never let it hold up the chat.
+    renderSidebarVersion();
     // Try to get existing sessions
     const sessions = await apiJSON('GET', 'api/sessions');
     if (sessions && sessions.length > 0) {
@@ -3305,3 +3427,45 @@ bindLogin();
 initSidebarResizer();
 init();
 updateSendState();
+
+// ── Opening images ──────────────────────────────────────────────────────────
+// A picture that came in through the gateway (Feishu/Telegram) is stored as a
+// data: URL, and Chrome refuses to navigate a new tab to one — the click opened
+// a blank window. Swap it for a blob: URL first, synchronously so the popup
+// still counts as part of the click. /api/local images are unaffected.
+function dataUrlToObjectUrl(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return '';
+  const header = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  if (!/;base64$/i.test(header)) return '';
+  const mime = /^data:([^;,]+)/i.exec(header)?.[1] || 'application/octet-stream';
+  try {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  } catch {
+    return '';
+  }
+}
+
+document.addEventListener('click', (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.shiftKey) return;
+  const link = event.target.closest?.('a.md-image, a.msg-attachment.image');
+  if (!link) return;
+  const href = link.getAttribute('href') || '';
+  if (!/^data:image\//i.test(href)) return;
+  const objectUrl = dataUrlToObjectUrl(href);
+  if (!objectUrl) return; // let the browser have its say
+  event.preventDefault();
+  const tab = window.open(objectUrl, '_blank', 'noopener');
+  if (!tab) {
+    // Popup blocked: fall back to downloading the picture.
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = link.querySelector('img')?.alt || 'image';
+    anchor.click();
+  }
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+});

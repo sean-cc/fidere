@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as piSdk from '@earendil-works/pi-coding-agent';
@@ -17,7 +17,11 @@ import {
 import { chooseInitialModel } from './default-models.js';
 import { createDaemon, loadWorkflows } from './daemon.js';
 import { summarizeDay } from './runner.js';
-import { shrinkToolImages } from './images.js';
+import { shrinkToolImages, pruneContextImages } from './images.js';
+import { imageSize, ocrTallImages } from './ocr.js';
+import { imageReferenceBlock, storeImage } from './image-store.js';
+import { viewImageTool } from './view-image.js';
+import { showImages } from './show-images.js';
 
 const {
   DefaultResourceLoader,
@@ -37,6 +41,8 @@ const CWD = process.cwd();
 // Uploaded attachments live inside the agent's working directory so the model
 // can also reach them through the normal read/bash tools.
 const UPLOAD_DIR = path.resolve(CWD, '.fidere', 'uploads');
+// Pictures the conversation refers to stay here; the transcript keeps paths.
+const IMAGE_DIR = path.resolve(CWD, '.fidere', 'images');
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 // What one message may carry into a request. Every turn resends these images,
 // so the ceiling is the request body, not the disk. 4 x 1 MB keeps the body
@@ -49,6 +55,70 @@ try {
 } catch (err) {
   console.warn(`Could not create upload directory ${UPLOAD_DIR}: ${err.message}`);
 }
+
+// ── Build identity ─────────────────────────────────────────────────────────
+// The browser shows this in the About panel and in the sidebar footer. It is
+// computed exactly once, at startup: git is only consulted when this file
+// really lives in a checkout, so a global install (`npm i -g @sean-cc/fidere`)
+// just reports no build string instead of shelling out on every request.
+function readJsonFile(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+// Resolve a dependency's version without assuming a flat node_modules: walk up
+// from this file until a package.json for `name` turns up.
+function dependencyVersion(name) {
+  let dir = __dirname;
+  for (let depth = 0; depth < 6; depth += 1) {
+    const pkg = readJsonFile(path.join(dir, 'node_modules', ...name.split('/'), 'package.json'));
+    if (typeof pkg?.version === 'string') return pkg.version;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+// .git is a directory in a normal clone and a file inside a worktree; either
+// way its presence is what tells us a build string is available at all.
+function hasGitCheckout() {
+  try { return Boolean(fs.statSync(path.join(__dirname, '.git'))); } catch { return false; }
+}
+
+function gitOutput(args) {
+  try {
+    const { status, stdout } = spawnSync('git', ['-C', __dirname, ...args], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return status === 0 ? String(stdout).trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+const BUILD = (() => {
+  const pkg = readJsonFile(path.join(__dirname, 'package.json')) || {};
+  const version = typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+
+  let git = null;
+  if (hasGitCheckout()) {
+    const describe = gitOutput(['describe', '--tags', '--always', '--dirty']);
+    const [commit, date] = gitOutput(['log', '-1', '--format=%h%x1f%cI']).split('\x1f');
+    const dirty = describe.endsWith('-dirty');
+    const short = dirty ? describe.slice(0, -'-dirty'.length) : describe;
+    if (short) git = { describe: short, dirty, commit: commit || null, date: date || null };
+  }
+
+  return {
+    version,
+    git,
+    sdk: dependencyVersion('@earendil-works/pi-coding-agent'),
+    node: process.version,
+    startedAt: new Date().toISOString(),
+  };
+})();
 
 // ── Keep-awake (macOS) ─────────────────────────────────────────────────────
 // Long agent turns can outlive the idle sleep timer and lose their network
@@ -161,7 +231,18 @@ async function resourceLoaderForSession(cwd = CWD) {
       cwd: key,
       agentDir,
       settingsManager: SettingsManager.create(key, agentDir),
-      extensionFactories: [{ name: 'fidere-images', factory: shrinkToolImages }],
+      extensionFactories: [
+        { name: 'fidere-images', factory: shrinkToolImages },
+        // Two bounds, different problems: `fidere-images` caps one picture,
+        // this one caps how many pictures a single request still carries.
+        { name: 'fidere-context-images', factory: pruneContextImages },
+        // Pictures live on disk; this is how the model spends tokens on one.
+        { name: 'fidere-view-image', factory: viewImageTool },
+        // A reply that names an image file without rendering it is rewritten
+        // into markdown here, so "here is the path" can never replace
+        // "here is the picture".
+        { name: 'fidere-show-images', factory: showImages },
+      ],
     });
     await loader.reload();
   } catch (err) {
@@ -929,6 +1010,19 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ── API: Build identity ─────────────────────────────────────────────
+  // Static for the life of the process, so this never touches disk or git.
+  if (p === '/api/version' && req.method === 'GET') {
+    sendJSON(res, 200, {
+      ...BUILD,
+      pid: process.pid,
+      host: HOST,
+      port: Number(PORT) || null,
+      cwd: CWD,
+    });
+    return;
+  }
+
   // ── API: Health ──────────────────────────────────────────────────────
   if (p === '/api/health' && req.method === 'GET') {
     const available = await refreshModelRegistry().getAvailable();
@@ -1532,7 +1626,7 @@ const server = http.createServer(async (req, res) => {
   const promptMatch = p.match(/^\/api\/sessions\/([^/]+)\/prompt$/);
   if (promptMatch && req.method === 'POST') {
     const body = await parseBody(req);
-    const message = String(body.message || body.prompt || '');
+    let message = String(body.message || body.prompt || '');
     const rawImages = Array.isArray(body.images) ? body.images : [];
     // Refuse loudly instead of dropping images silently: a picture that never
     // reached the model and never said so is worse than an error.
@@ -1565,6 +1659,32 @@ const server = http.createServer(async (req, res) => {
 
     const { session } = entry;
 
+    // Text first, pixels never inline.
+    //
+    // A tall screenshot is cheaper and more searchable as recognised text, and
+    // even the picture itself does not belong in the transcript: every later
+    // turn would resend it. It goes to disk, the message carries the path, and
+    // `view_image` is how the model spends tokens on it. Done before the SSE
+    // response opens, so a failure here can still answer with a status code.
+    const storedImages = [];
+    if (images.length > 0) {
+      const recognised = await ocrTallImages(images).catch(() => '');
+      if (recognised) message = `${message}\n\n${recognised}`;
+
+      for (const image of images) {
+        const buffer = Buffer.from(String(image.data || ''), 'base64');
+        const file = storeImage(IMAGE_DIR, buffer, image.mimeType);
+        if (!file) continue;
+        const size = imageSize(buffer);
+        storedImages.push({ file, width: size?.width, height: size?.height });
+      }
+      // When every picture made it to disk, nothing inline is sent at all.
+      if (storedImages.length === images.length) {
+        message = `${message}\n\n${imageReferenceBlock(storedImages)}`.trim();
+        images.length = 0;
+      }
+    }
+
     // Setup SSE
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1579,8 +1699,8 @@ const server = http.createServer(async (req, res) => {
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     }
 
-    if (images.length > 0 && Array.isArray(session.model?.input) && !session.model.input.includes('image')) {
-      send('warning', { message: 'The selected model does not declare image input; attached images may be ignored. Choose a vision model to read them.' });
+    if (storedImages.length > 0 && Array.isArray(session.model?.input) && !session.model.input.includes('image')) {
+      send('warning', { message: 'The selected model does not declare image input; view_image results may be ignored. Choose a vision model to read them.' });
     }
 
     // Track streaming state

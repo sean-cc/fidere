@@ -28,7 +28,7 @@ Most automation assistants are one session that never ends, and every turn resen
 
 - **One session per task, thrown away when it finishes.** Tasks hand off a few hundred words of summary, not a whole transcript.
 - **Steps that don't need judgement never reach the model.** Fetching, converting, verifying and notifying are scripts: 0 tokens.
-- **Screenshots are shrunk before they join the conversation.** An agent that reads a 750 KB screenshot keeps paying for it on every later turn — enough of them and the provider starts refusing the request. Images read by a tool are re-encoded to a byte budget on the way in, so nobody has to remember to do it.
+- **Screenshots are shrunk before they join the conversation.** An agent that reads a 750 KB screenshot keeps paying for it on every later turn — enough of them and the provider starts refusing the request. Images read by a tool are re-encoded to a byte budget on the way in, and each request carries at most eight pictures; older ones are set aside for that request only, never deleted. A picture you paste is stored on disk and referenced by path, so the model calls `view_image` (with an optional crop) instead of carrying every pixel forever. Tall screenshots get a free local OCR pass, which reads the text without spending image tokens.
 - **Cheap models decide, expensive models do.** Routing, summarising and formatting run on a light model; only hard work gets upgraded.
 - **Every task has a budget ceiling.** Go over it and the task stops, with what it reached and what it spent written to the ledger.
 
@@ -117,6 +117,10 @@ When you're chatting you see a mistake as it happens; when nobody is watching, a
 - **Everything on record:** sessions, commands, cost and results are all persisted, so a run can be replayed
 
 This is a boundary, not a sandbox: `bash` can still read whatever the account can read. Real isolation needs a container or a dedicated user.
+
+### Chat gateway: away from the desk
+
+A gateway drives a session from a chat app, so a long turn does not tie you to a browser. It is a plain HTTP client of the API, not a second server: sessions stay owned by one process, and a transport is four calls (`name`, `start`, `send`, `edit`) so a new chat app never reaches into the bridge. Telegram long polling and Feishu's WebSocket long connection both need no public address, no TLS certificate and no tunnel. The allow list fails closed but is bootstrappable: an empty list refuses every chat while reporting its id back. See [docs/gateway.md](docs/gateway.md).
 
 Fidere listens on `127.0.0.1`, is single-user, and accepts one access token. It is meant to be run by you — or by each person for themselves — not as a multi-tenant platform.
 

@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
-import { IMAGE_BUDGET, shrinkToolImages } from '../images.js';
+import {
+  CONTEXT_IMAGE_BUDGET,
+  IMAGE_BUDGET,
+  pruneContextImages,
+  projectContextImages,
+  shrinkToolImages,
+} from '../images.js';
 
 // ── a PNG encoder, so the test does not need a fixture file ────────────────
 const CRC_TABLE = (() => {
@@ -140,6 +146,104 @@ test('the SDK loader accepts the factory alongside normal discovery', async () =
       names.some((n) => String(n).includes('fidere-images')),
       `inline extension is registered: ${JSON.stringify(names)}`,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── request-time picture budget ─────────────────────────────────────────────
+// Every image in the transcript is resent on every turn. This projection keeps
+// only the newest ones inline; the session file itself is never rewritten.
+
+/** A base64 payload whose decoded size is about `kb` kilobytes. */
+function fakeImage(kb){
+  return { type: 'image', mimeType: 'image/png', data: 'A'.repeat(Math.round(kb * 1024 * 4 / 3)) };
+}
+
+const imageMessage = (kb) => ({ role: 'user', content: [fakeImage(kb)] });
+const hasImage = (message) => message.content.some((b) => b.type === 'image');
+
+test('a request already inside the budget is returned as-is', () => {
+  const messages = Array.from({ length: 8 }, () => imageMessage(10));
+  assert.equal(projectContextImages(messages), messages, 'same array, nothing copied');
+});
+
+test('only the newest pictures survive', () => {
+  const messages = Array.from({ length: 12 }, () => imageMessage(10));
+  const out = projectContextImages(messages, { MAX_IMAGES: 8, MAX_BYTES: 8 * 1024 * 1024 });
+  assert.equal(out.filter(hasImage).length, 8);
+  for (let i = 0; i < 4; i += 1){
+    assert.equal(hasImage(out[i]), false, `message ${i} was pruned`);
+    assert.match(out[i].content[0].text, /image omitted/, 'it says why');
+    assert.match(out[i].content[0].text, /10 KB/, 'it says what was dropped');
+  }
+  for (let i = 4; i < 12; i += 1) assert.equal(hasImage(out[i]), true);
+});
+
+test('the byte ceiling can bind before the count does', () => {
+  const messages = Array.from({ length: 6 }, () => imageMessage(100)); // 100 KB each
+  const out = projectContextImages(messages, { MAX_IMAGES: 8, MAX_BYTES: 250 * 1024 });
+  assert.equal(out.filter(hasImage).length, 2, '200 KB fits, 300 KB does not');
+  assert.equal(hasImage(out[5]), true, 'the newest picture always stays');
+});
+
+test('text next to a pruned picture is left alone', () => {
+  const messages = Array.from({ length: 9 }, () => ({
+    role: 'user',
+    content: [{ type: 'text', text: 'look at this' }, fakeImage(10)],
+  }));
+  const out = projectContextImages(messages, { MAX_IMAGES: 8, MAX_BYTES: 8 * 1024 * 1024 });
+  assert.equal(out[0].content[1].type, 'text', 'the picture became a note');
+  assert.equal(out[0].content[0].text, 'look at this', 'the words are untouched');
+});
+
+test('the input array is never mutated', () => {
+  const messages = Array.from({ length: 10 }, () => imageMessage(10));
+  const snapshot = JSON.stringify(messages);
+  projectContextImages(messages, { MAX_IMAGES: 8, MAX_BYTES: 8 * 1024 * 1024 });
+  assert.equal(JSON.stringify(messages), snapshot);
+});
+
+test('messages without pictures pass straight through', () => {
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }];
+  assert.equal(projectContextImages(messages), messages);
+});
+
+test('the context handler only reports a change when there is one', async () => {
+  const handlers = new Map();
+  const pi = { on: (name, fn) => handlers.set(name, fn) };
+  pruneContextImages(pi);
+  const handler = handlers.get('context');
+  assert.ok(handler, 'registers on the context event');
+
+  const small = { messages: [imageMessage(10)] };
+  assert.equal(await handler(small), undefined, 'no change, no patch');
+
+  const many = { messages: Array.from({ length: 10 }, () => imageMessage(10)) };
+  const patch = await handler(many);
+  assert.equal(patch.messages.filter(hasImage).length, CONTEXT_IMAGE_BUDGET.MAX_IMAGES);
+});
+
+test('the loader accepts both image factories', async () => {
+  const { DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+
+  const root = mkdtempSync(join(tmpdir(), 'fidere-context-images-'));
+  try {
+    const loader = new DefaultResourceLoader({
+      cwd: root,
+      agentDir: root,
+      extensionFactories: [
+        { name: 'fidere-images', factory: shrinkToolImages },
+        { name: 'fidere-context-images', factory: pruneContextImages },
+      ],
+    });
+    await loader.reload();
+    assert.deepEqual(loader.getExtensions().errors, []);
+    const names = loader.getExtensions().extensions.map((e) => String(e.name || e.path || ''));
+    assert.ok(names.some((n) => n.includes('fidere-context-images')));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -293,6 +293,36 @@ body.sidebar-resizing .sidebar {
   white-space: nowrap;
 }
 
+/* Footer version badge. Sits in the flow so it stays on the left, clear of the
+   absolutely positioned theme/language buttons on the right. */
+.btn-version {
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 96px);
+  margin: 2px 0 0 -6px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.btn-version > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.btn-version:hover,
+.btn-version:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  outline: none;
+}
+
 .btn-model-selector {
   width: 100%;
   display: flex;
@@ -1853,6 +1883,41 @@ body.sidebar-resizing .sidebar {
   padding: 24px;
   color: var(--text-tertiary);
   font-size: 14px;
+}
+
+/* ── About / version panel ─────────────────────────────────────────────── */
+.about-modal {
+  width: 480px;
+}
+.about-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px 8px;
+}
+.about-row {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.about-row:hover {
+  background: var(--bg-hover);
+}
+.about-label {
+  flex: 0 0 88px;
+  color: var(--text-tertiary);
+}
+.about-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* ── Resume session picker ───────────────────────────────────────────── */

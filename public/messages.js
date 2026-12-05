@@ -15,6 +15,9 @@ export function parseAttachmentMessage(content) {
     text = text.replace(marker[0], '');
   }
   text = text.replace(/<fidere-content\b[\s\S]*?<\/fidere-content>/g, '');
+  // The instructions that go with on-disk pictures are for the model; the
+  // reader gets the markdown image that follows them.
+  text = text.replace(/<fidere-images>[\s\S]*?<\/fidere-images>/g, '');
   text = text.replace(/\[Attached files\][\s\S]*?\[End attachments\]/g, '');
   return { text: text.replace(/\n{3,}/g, '\n\n').trim(), attachments };
 }
