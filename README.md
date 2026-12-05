@@ -120,7 +120,29 @@ This is a boundary, not a sandbox: `bash` can still read whatever the account ca
 
 ### Chat gateway: away from the desk
 
-A gateway drives a session from a chat app, so a long turn does not tie you to a browser. It is a plain HTTP client of the API, not a second server: sessions stay owned by one process, and a transport is four calls (`name`, `start`, `send`, `edit`) so a new chat app never reaches into the bridge. Telegram long polling and Feishu's WebSocket long connection both need no public address, no TLS certificate and no tunnel. The allow list fails closed but is bootstrappable: an empty list refuses every chat while reporting its id back. See [docs/gateway.md](docs/gateway.md).
+A gateway drives a session from a chat app, so a long turn does not tie you to a browser. It is a plain HTTP client of the API, not a second server: sessions stay owned by one process, and a transport is four calls (`name`, `start`, `send`, `edit`) so a new chat app never reaches into the bridge. Telegram long polling and Feishu's WebSocket long connection both need no public address, no TLS certificate and no tunnel.
+
+```bash
+# 1. Credentials. Telegram is the shorter path: /newbot at @BotFather.
+cat > ~/.pi/agent/gateway.json <<'JSON'
+{
+  "transport": "telegram",
+  "telegram": { "token": "<token from @BotFather>", "allow": [] }
+}
+JSON
+
+# 2. Two processes: Fidere itself, and the gateway.
+npm start            # terminal 1
+npm run gateway      # terminal 2
+
+# 3. Message the bot. `allow` is empty, so it answers with the chat id it
+#    saw and forwards nothing. Put that id in "allow", restart, and the
+#    next message is a real turn.
+```
+
+That empty list is deliberate: a bot that can run shell commands on this machine has to refuse everyone until it is told who you are, and it also has to be able to say its own id so nothing has to be looked up by hand. From the chat, `/new` starts a fresh session, `/sessions` and `/use` switch between them, `/where` says what is running and where, `/stop` interrupts.
+
+Feishu needs one extra package (`npm i @larksuiteoapi/node-sdk`) and a custom app on [open.feishu.cn](https://open.feishu.cn/app); the full setup, the command table and the security boundary are in [docs/gateway.md](docs/gateway.md).
 
 Fidere listens on `127.0.0.1`, is single-user, and accepts one access token. It is meant to be run by you — or by each person for themselves — not as a multi-tenant platform.
 
