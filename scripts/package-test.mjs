@@ -44,6 +44,12 @@ const RUNTIME_DIRS = new Set(['node_modules', 'workflows', 'output', 'tmp', '_wo
 
 const IMPORT_RE = /(?:from\s*|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g;
 
+// npm always writes forward slashes; path.relative on Windows does not, and
+// comparing the two produced a wall of false positives on the Windows runner.
+function toPosix(relative) {
+  return relative.split(path.sep).join('/');
+}
+
 async function readJson(relative) {
   return JSON.parse(await readFile(path.join(ROOT, relative), 'utf8'));
 }
@@ -116,7 +122,7 @@ async function importClosure() {
     try {
       source = await readFile(file, 'utf8');
     } catch {
-      unresolved.push(path.relative(ROOT, file));
+      unresolved.push(toPosix(path.relative(ROOT, file)));
       continue;
     }
 
@@ -124,11 +130,11 @@ async function importClosure() {
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
       const resolved = await resolveSpecifier(file, specifier);
       if (resolved) queue.push(resolved);
-      else unresolved.push(`${path.relative(ROOT, file)} -> ${specifier}`);
+      else unresolved.push(`${toPosix(path.relative(ROOT, file))} -> ${specifier}`);
     }
   }
 
-  return { files: [...seen].map((absolute) => path.relative(ROOT, absolute)), unresolved };
+  return { files: [...seen].map((absolute) => toPosix(path.relative(ROOT, absolute))), unresolved };
 }
 
 // Runtime resources that are addressed by a literal path instead of an import:
@@ -155,7 +161,7 @@ async function runtimeResources() {
     .map((entry) => entry.name);
   const scriptDir = path.join(ROOT, 'scripts');
   for (const entry of await readdir(scriptDir, { withFileTypes: true })) {
-    if (entry.isFile() && /\.(?:js|mjs)$/.test(entry.name) && !entry.name.includes('-test.')) sources.push(path.join('scripts', entry.name));
+    if (entry.isFile() && /\.(?:js|mjs)$/.test(entry.name) && !entry.name.includes('-test.')) sources.push(`scripts/${entry.name}`);
   }
 
   const found = new Map(); // relative path -> "file:line"
@@ -166,7 +172,7 @@ async function runtimeResources() {
       for (const [, list] of line.matchAll(DIR_JOIN_RE)) candidates.push(literalSegments(list).join('/'));
       for (const [, target] of line.matchAll(URL_JOIN_RE)) candidates.push(target);
       for (const candidate of candidates) {
-        const normalized = candidate.replace(/^\.\//, '').replace(/^\/+/, '');
+        const normalized = candidate.replace(/^\.\//, '').replace(/^\/+/, '').split('\\').join('/');
         if (!normalized || isRuntimeOnly(normalized)) continue;
         found.set(normalized, `${relative}:${index + 1}`);
       }
