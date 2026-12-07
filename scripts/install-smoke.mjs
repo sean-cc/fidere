@@ -51,7 +51,11 @@ function tail(text, lines = 30) {
 }
 
 function npm(args, options) {
-  return spawnSync(NPM, args, { encoding: 'utf8', ...options });
+  // A .cmd cannot be spawned without a shell on Windows (EINVAL); the shell
+  // then parses arguments, so paths containing spaces have to be quoted here.
+  const windows = process.platform === 'win32';
+  const safeArgs = windows ? args.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)) : args;
+  return spawnSync(NPM, safeArgs, { encoding: 'utf8', shell: windows, ...options });
 }
 
 async function main() {

@@ -310,8 +310,25 @@ try {
 } finally {
   try { ws?.close(); } catch {}
   chrome.kill('SIGKILL');
+  await Promise.race([new Promise((resolve) => chrome.once('exit', resolve)), sleep(5000)]);
   server.close();
-  await rm(userDataDir, { recursive: true, force: true });
+  await removeProfile(userDataDir);
+}
+
+// Chrome's renderers keep writing into the profile for a moment after SIGKILL.
+// On a Linux runner that loses the race and rmdir fails with ENOTEMPTY, which
+// turned a run of 77 passing checks into a failed job. The directory is only a
+// temp profile, so a final failure is not worth failing the test over.
+async function removeProfile(dir, attempts = 10) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (!['ENOTEMPTY', 'EBUSY', 'EPERM', 'ENOENT'].includes(err.code) || attempt === attempts - 1) return;
+      await sleep(200);
+    }
+  }
 }
 
 /*

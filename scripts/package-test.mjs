@@ -67,9 +67,16 @@ async function exists(absolute) {
 
 // The authoritative list of what `npm publish` would upload.
 function packedFiles() {
-  const result = spawnSync(NPM, ['pack', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  // Node refuses to spawn a .cmd without a shell on Windows (EINVAL), which is
+  // why the shell flag is platform-conditional.
+  const result = spawnSync(NPM, ['pack', '--dry-run', '--json'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
   if (result.status !== 0) {
-    throw new Error(`npm pack --dry-run --json failed:\n${result.stderr || result.stdout}`);
+    const reason = result.error?.message || result.stderr || result.stdout || 'no output';
+    throw new Error(`npm pack --dry-run --json failed: ${reason}`);
   }
   // npm 10 prints the JSON payload on its own, on every platform; older
   // versions may prefix notices, so fall back to the last array in the output.
