@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.2.2 — 2026-12-07
+
+### Search past conversations
+
+The sidebar search only matched a session's label and first message, so "that
+thing we decided in March" was unfindable no matter how many sessions had piled
+up. It now greps the inside of every transcript: user and assistant text only
+(system prompts and tool output are ~99% of the bytes and never worth
+searching), cached per file by `(mtime, size)` — a cold pass over 270 MB takes
+half a second, a warm query a few milliseconds. Results carry up to three
+snippets each with the query highlighted; opening one switches to that session
+and drops the reader on the first match with the in-conversation find bar.
+
+The index is warmed after `listen`, and `/api/sessions/search` is registered
+ahead of `/api/sessions/:id` so "search" is not mistaken for a session id.
+
+- `session-search.js`, `GET /api/sessions/search`, `#sidebarSearch` in
+  `public/index.html`
+- `npm run smoke` covers rendering hits, highlighting snippets, opening a hit
+  (session switch + find bar) and restoring the list
+
+### Find in conversation
+
+⌘/Ctrl+F searches the transcript instead of the whole page: the browser's own
+find also matches the sidebar, the timeline tooltips and the composer, which
+makes the hit count useless. Matches are painted with the CSS Custom Highlight
+API rather than by wrapping nodes in `<mark>`, so a reply that is still
+streaming keeps appending normally. `Enter` / `Shift+Enter` step forward and
+back, `Esc` closes the bar and clears the highlights; the counter reads
+`2000+` when a one-letter query exceeds the collection cap.
+
+- `public/find.js`, `#findBar` in `public/index.html`, `::highlight()` rules in
+  `public/style.css`, seven new `find.*` strings in `public/i18n.js`
+- `npm run smoke` covers opening, counting, painting, stepping and clearing
+
+### Packaging
+
+1.2.0 and 1.2.1 were published without `show-images.js`, which `server.js` imports at startup: a fresh install from npm failed on the first run with `ERR_MODULE_NOT_FOUND`. The file is now in `files`, and `npm run test:package` fails on three things a checkout hides: a relative import that is not published, a path named in `files` that no longer exists, and a resource read by a literal path (`templates/`, `public/`, `scripts/vision-ocr.swift`) that the tarball does not carry. The file list comes from `npm pack --dry-run --json`, so `.gitignore`/`.npmignore` behaviour is whatever npm really does.
+
+The publish workflow now starts with `scripts/install-smoke.mjs` before the upload step: it packs the tarball, installs it into an empty directory with `HOME` redirected to a temp dir, starts the server against `/api/version` and fetches the login page. Re-running it against 1.2.1 reproduces the original `ERR_MODULE_NOT_FOUND`.
+
 ## 1.2.1 — 2026-12-05
 
 ### Documentation

@@ -54,6 +54,7 @@ New sessions start on a model you can see and change. If a reopened session had 
 - **Timeline jump-back** — the timeline on the right jumps to an earlier prompt in one click; reading history doesn't pull you to the bottom.
 - **Branching edits and recovery** — edit an earlier message and resend it on a new branch; copy replies, retry a rejected prompt, recover after a dropped stream.
 - **Session and model management** — every session from every project in one list, whatever directory fidere was launched from; switch models, set the model new sessions start on, attach images and files.
+- **Search history by content** — the sidebar search reads the inside of every past transcript, not just its title; opening a hit lands the conversation on the first match.
 - **Seven interface languages** — English, 简体中文, 繁體中文 (台灣 / 香港), 日本語, 한국어 and Русский.
 - **Command palette** — one `/` palette for commands, models, skills and prompt templates ([shortcuts](#keyboard-shortcuts)).
 - **Keep a Mac awake** — optional `caffeinate` assertion during long tasks.
@@ -252,6 +253,7 @@ The server listens on `127.0.0.1` by default. Do not expose it directly to the i
 |----------|--------|
 | `Enter` | Send the message |
 | `Shift+Enter` | Insert a new line in the composer |
+| `⌘/Ctrl+F` | Find in the conversation (every match highlighted, `Esc` closes) |
 | `/` | Open the command palette (commands, models, skills, prompt templates) |
 | `↑` / `↓` | Move through palette results |
 | `Tab` / `Enter` | Accept the selected palette item |

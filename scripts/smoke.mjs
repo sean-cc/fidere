@@ -92,6 +92,37 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/sessions/smoke' && req.method === 'GET') {
     return sendJson(res, smokeSession);
   }
+  if (url.pathname === '/api/sessions/search' && req.method === 'GET') {
+    const query = (url.searchParams.get('q') || '').toLowerCase();
+    if (!query.includes('needle')) return sendJson(res, []);
+    const stamp = '2026-01-02T03:04:05.000Z';
+    return sendJson(res, [{
+      id: 'smoke',
+      label: 'Smoke test',
+      firstMessage: 'Needle hunt',
+      cwd: '/tmp/smoke',
+      cwdExists: true,
+      messageCount: 2,
+      created: stamp,
+      updatedAt: stamp,
+      score: 4,
+      hits: [
+        { role: 'user', snippet: 'where is the needle?' },
+        { role: 'assistant', snippet: 'the needle is in the drawer' },
+      ],
+    }, {
+      id: 'smoke-old',
+      label: 'Older smoke test',
+      firstMessage: 'Another needle',
+      cwd: '/tmp/smoke',
+      cwdExists: true,
+      messageCount: 12,
+      created: '2020-03-04T05:06:07.000Z',
+      updatedAt: '2020-03-04T05:06:07.000Z',
+      score: 1,
+      hits: [{ role: 'assistant', snippet: 'one more needle for good measure' }],
+    }]);
+  }
   if (url.pathname === '/api/sessions/smoke/status') {
     return sendJson(res, { sessionId: 'smoke', isStreaming: false });
   }
@@ -683,6 +714,58 @@ async function browserTests() {
     `centre=${fewCentre.toFixed(1)} railMid=${(track.clientHeight / 2).toFixed(1)}`,
   );
 
+  // ── Find in conversation ─────────────────────────────────────────────────
+  // ⌘/Ctrl+F must search the transcript only, count every hit, and release the
+  // painted ranges when it closes. The ranges are live DOM objects: a leak
+  // would keep stale highlights alive across a session switch.
+  document.querySelectorAll('#chatMessages > *').forEach(element => element.remove());
+  state.messages = [];
+  const findUserMessage = {
+    id: 'find_user', role: 'user', content: 'alpha needle beta',
+    toolCalls: [], thinking: '', timestamp: new Date().toISOString(),
+  };
+  const findReplyMessage = {
+    id: 'find_reply', role: 'assistant', content: 'gamma needle delta\n\nneedle again',
+    toolCalls: [], thinking: '', timestamp: new Date().toISOString(),
+  };
+  state.messages.push(findUserMessage, findReplyMessage);
+  appendMessage(findUserMessage);
+  appendMessage(findReplyMessage);
+  await wait(200);
+
+  const findBar = document.querySelector('#findBar');
+  const findInput = document.querySelector('#findInput');
+  const findCount = document.querySelector('#findCount');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
+  check('find bar opens with ⌘F', !findBar.classList.contains('hidden'), `hidden=${findBar.classList.contains('hidden')}`);
+  check('find bar focuses its input', document.activeElement === findInput, `active=${document.activeElement?.id}`);
+
+  findInput.value = 'needle';
+  findInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(200);
+  check('find counts every match', findCount.textContent.trim() === '1/3', findCount.textContent.trim());
+  const painted = CSS.highlights?.get('fidere-find')?.size ?? -1;
+  check('find paints all matches', painted === 3, `painted=${painted}`);
+
+  document.querySelector('#btnFindNext').click();
+  await wait(150);
+  check('find next advances', findCount.textContent.trim() === '2/3', findCount.textContent.trim());
+
+  findInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await wait(150);
+  check('Enter advances to the next match', findCount.textContent.trim() === '3/3', findCount.textContent.trim());
+
+  findInput.value = 'nothing-here';
+  findInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(200);
+  check('find reports no results', findCount.textContent.trim() === 'No results', findCount.textContent.trim());
+
+  findInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait(150);
+  const cleared = !CSS.highlights?.has('fidere-find') && !CSS.highlights?.has('fidere-find-active');
+  check('Escape closes find and clears highlights', findBar.classList.contains('hidden') && cleared,
+    `hidden=${findBar.classList.contains('hidden')} cleared=${cleared}`);
+
   // ── Consecutive assistant steps group under one avatar ───────────────────
   document.querySelectorAll('#chatMessages > *').forEach(element => element.remove());
   api.state.messages = [];
@@ -1039,6 +1122,53 @@ async function browserTests() {
     'empty session restores the welcome screen',
     Boolean(document.querySelector('#chatMessages .welcome')),
     `session=${api.state.sessionId} messages=${api.state.messages.length} children=${document.querySelector('#chatMessages')?.children.length} html=${(document.querySelector('#chatMessages')?.innerHTML || '').slice(0, 80)}`,
+  );
+
+  // ── Sidebar session search ──────────────────────────────────────────────
+  // The list only knows labels and first messages; "where is the needle" is
+  // inside the transcript and must come back from /api/sessions/search with a
+  // highlighted snippet, then open the conversation on the hit.
+  const sidebarSearch = document.querySelector('#sidebarSearch');
+  sidebarSearch.value = 'needle';
+  sidebarSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  let searchRows = [];
+  for (let i = 0; i < 40; i++) {
+    await wait(100);
+    searchRows = [...document.querySelectorAll('#sessionList .search-result')];
+    if (searchRows.length) break;
+  }
+  check('sidebar search renders transcript hits', searchRows.length === 2, `rows=${searchRows.length}`);
+
+  const marks = [...document.querySelectorAll('#sessionList .search-snippet mark')];
+  check(
+    'sidebar search highlights the query in snippets',
+    marks.length === 3 && marks.every(mark => mark.textContent.toLowerCase() === 'needle'),
+    `marks=${marks.length} first=${marks[0]?.textContent}`,
+  );
+
+  const firstSnippet = document.querySelector('#sessionList .search-snippet')?.textContent || '';
+  check('sidebar search shows the matched sentence', firstSnippet.includes('needle'), firstSnippet);
+
+  // Opening a hit must also land on the first match inside the transcript,
+  // which is the in-conversation find bar rather than a second manual search.
+  searchRows[0].click();
+  await wait(700);
+  const hitFindBar = document.querySelector('#findBar');
+  const hitFindInput = document.querySelector('#findInput');
+  check('sidebar search result opens the session', api.state.sessionId === 'smoke', `session=${api.state.sessionId}`);
+  check(
+    'opening a hit fills the transcript find bar',
+    !hitFindBar.classList.contains('hidden') && hitFindInput.value === 'needle',
+    `hidden=${hitFindBar.classList.contains('hidden')} value=${hitFindInput.value}`,
+  );
+  api.find.close();
+  await wait(200);
+
+  check(
+    'sidebar search restores the list after opening a hit',
+    document.querySelectorAll('#sessionList .search-result').length === 0
+      && document.querySelectorAll('#sessionList .session-item').length >= 2,
+    `rows=${document.querySelectorAll('#sessionList .session-item').length} results=${document.querySelectorAll('#sessionList .search-result').length}`,
   );
 
   // ── Localization ─────────────────────────────────────────────────────────

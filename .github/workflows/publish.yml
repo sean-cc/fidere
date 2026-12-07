@@ -35,7 +35,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # An install from the artifact is the only check that sees what npm really
+  # ships; the unit suite runs in a checkout, which always has every file.
+  install-smoke:
+    name: install from tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # Packs the tarball, installs it into an empty directory and starts it.
+      - run: node scripts/install-smoke.mjs
+
   publish:
+    needs: install-smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

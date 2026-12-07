@@ -34,6 +34,12 @@
       </button>
       <button class="sidebar-close" id="btnSidebarClose" type="button" aria-label="Close menu" data-i18n-aria-label="sidebar.closeMenu">✕</button>
     </div>
+    <div class="sidebar-search">
+      <input class="sidebar-search-input" id="sidebarSearch" type="search"
+             autocomplete="off" spellcheck="false"
+             placeholder="Search conversations…" data-i18n-placeholder="sessions.searchAll"
+             aria-label="Search all conversations" data-i18n-aria-label="sessions.searchAll">
+    </div>
     <div class="sidebar-sessions" id="sessionList">
       <!-- Sessions loaded dynamically -->
     </div>
@@ -154,6 +160,22 @@
 
     <!-- Messages -->
     <div class="chat-body">
+      <!-- In-conversation find bar (⌘/Ctrl+F). Opened and driven by find.js. -->
+      <div class="find-bar hidden" id="findBar" role="search" aria-label="Find in conversation" data-i18n-aria-label="find.label">
+        <input class="find-input" id="findInput" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Find in conversation…" data-i18n-placeholder="find.placeholder"
+               aria-label="Find in conversation" data-i18n-aria-label="find.label">
+        <span class="find-count" id="findCount" aria-live="polite"></span>
+        <button class="find-btn" id="btnFindPrev" type="button"
+                title="Previous match" data-i18n-title="find.prev"
+                aria-label="Previous match" data-i18n-aria-label="find.prev">↑</button>
+        <button class="find-btn" id="btnFindNext" type="button"
+                title="Next match" data-i18n-title="find.next"
+                aria-label="Next match" data-i18n-aria-label="find.next">↓</button>
+        <button class="find-btn find-close" id="btnFindClose" type="button"
+                title="Close" data-i18n-title="find.close"
+                aria-label="Close find" data-i18n-aria-label="find.close">✕</button>
+      </div>
       <div class="chat-messages" id="chatMessages">
         <div class="welcome">
           <div class="welcome-logo">

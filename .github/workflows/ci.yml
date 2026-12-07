@@ -62,6 +62,11 @@ jobs:
       - name: guard
         run: npm run test:guard
 
+      # Catches a `files` list that has drifted from the imports, which is only
+      # visible after an install from npm (1.2.0 and 1.2.1 lacked show-images.js).
+      - name: package contents
+        run: npm run test:package
+
   smoke:
     name: smoke (headless chrome)
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 {
   "name": "@sean-cc/fidere",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "A small agent workspace in the browser, built on the pi SDK.",
   "type": "module",
   "license": "MIT",
@@ -28,9 +28,11 @@
     "transports/",
     "templates/",
     "ocr.js",
+    "session-search.js",
     "scripts/vision-ocr.swift",
     "image-store.js",
-    "view-image.js"
+    "view-image.js",
+    "show-images.js"
   ],
   "keywords": [
     "agent",
@@ -72,11 +74,13 @@
     "start:awake": "caffeinate -ims node scripts/start.mjs",
     "setup": "node scripts/setup.mjs",
     "test:sdk": "node --test scripts/start-test.mjs",
-    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard && npm run test:gateway",
+    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard && npm run test:gateway && npm run test:package",
     "daemon": "node daemon.js",
     "test:daemon": "node --test scripts/daemon-test.mjs",
     "test:guard": "node --test scripts/guard-test.mjs",
     "test:images": "node --test scripts/images-test.mjs scripts/ocr-test.mjs scripts/image-store-test.mjs scripts/view-image-test.mjs",
+    "test:package": "node --test scripts/package-test.mjs",
+    "test:install": "node scripts/install-smoke.mjs",
     "gateway": "node gateway.js",
     "test:gateway": "node --test scripts/gateway-test.mjs"
   },

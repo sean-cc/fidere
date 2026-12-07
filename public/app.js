@@ -1,6 +1,7 @@
 import { escapeHtml, renderMarkdown } from './markdown.js';
 import { createSSEParser } from './sse.js';
 import { createRuler } from './ruler.js';
+import { createFind } from './find.js';
 import { formatBytes, attachmentIsImage, attachmentLabel, escapeAttr } from './util.js';
 import { parseAttachmentMessage, renderToolCall, renderThinking, renderToolImages, createMessageElement, createMessageStep } from './messages.js';
 import { t, getLocale, getLocaleInfo, LOCALES, setLocale } from './i18n.js';
@@ -43,6 +44,7 @@ const state = {
   noticeSessionId: null, // session whose model-swap notice was already shown
   modelCollapsedProviders: null, // Set of provider ids hidden in the picker
   sessionPickerSessions: [],
+  sessions: [],          // last /api/sessions response, for restoring the list
   // Directory this fidere was launched in. Sessions are listed from every
   // project, so the UI needs to know which ones belong to "here".
   workspace: null,        // { cwd, name } from /api/workspace
@@ -75,6 +77,7 @@ const btnSend = $('#btnSend');
 const btnAbort = $('#btnAbort');
 const btnNewChat = $('#btnNewChat');
 const sessionList = $('#sessionList');
+const sidebarSearch = $('#sidebarSearch');
 const sidebarModel = $('#sidebarModel');
 const sidebarUsage = $('#sidebarUsage');
 const attachmentTray = $('#attachmentTray');
@@ -1080,6 +1083,12 @@ btnScrollBottom.addEventListener('wheel', (event) => {
   event.preventDefault();
 }, { passive: false });
 
+function setStickToBottom(value) {
+  stickToBottom = value;
+  if (value) hasNewOutput = false;
+  updateScrollBottomButton();
+}
+
 ruler = createRuler({
   chatMessages,
   rulerEl: chatRuler,
@@ -1089,11 +1098,37 @@ ruler = createRuler({
   tipTextEl: rulerTipText,
   isNearBottom,
   updateJumpButton: updateScrollBottomButton,
-  setStickToBottom(value) {
-    stickToBottom = value;
-    if (value) hasNewOutput = false;
-    updateScrollBottomButton();
+  setStickToBottom,
+});
+
+// ── Find in conversation (⌘/Ctrl+F) ───────────────────────────────────────
+// Scoped to the transcript: the browser's own find also matches the sidebar,
+// the ruler tooltips and the composer, which makes the hit count useless.
+const find = createFind({
+  chatMessages,
+  barEl: $('#findBar'),
+  inputEl: $('#findInput'),
+  countEl: $('#findCount'),
+  prevBtn: $('#btnFindPrev'),
+  nextBtn: $('#btnFindNext'),
+  closeBtn: $('#btnFindClose'),
+  setStickToBottom,
+  // Closing with Escape or ✕ must not leave the caret in a hidden input; the
+  // reader almost always closed the bar to keep typing in the composer.
+  onClose() {
+    promptInput.focus();
   },
+});
+
+document.addEventListener('keydown', (event) => {
+  const findKey = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+    && (event.key === 'f' || event.key === 'F');
+  if (!findKey) return;
+  // Behind the sign-in gate the bar would be invisible under the overlay and
+  // searching an empty transcript is pointless: leave the browser's own find.
+  if (!$('#loginOverlay')?.classList.contains('hidden')) return;
+  event.preventDefault();
+  find.open();
 });
 
 function copyToClipboard(text) {
@@ -1233,11 +1268,116 @@ function toggleMessageDetails(msgEl) {
 async function loadSessionList() {
   try {
     const sessions = await apiJSON('GET', 'api/sessions');
-    renderSessionList(sessions);
+    state.sessions = Array.isArray(sessions) ? sessions : [];
+    // A refresh must not quietly drop the reader out of an active search: the
+    // list is what the search replaced, so re-run the query instead.
+    if (sidebarSearch.value.trim()) runSessionSearch();
+    else renderSessionList(state.sessions);
   } catch {
     sessionList.innerHTML = `<div class="session-item" style="opacity:0.5">${escapeHtml(t('sessions.empty'))}</div>`;
   }
 }
+
+/* ── Session search ──────────────────────────────────────────────────────
+ * The sidebar list only knows each session's label and first message, so
+ * "that thing we decided in March" is invisible to it. /api/sessions/search
+ * greps the JSONL transcripts server-side (warm index, a few milliseconds) and
+ * returns the matching sessions with a snippet per hit. While the box has a
+ * query, results replace the list: one scrollable column, not two.
+ */
+const SEARCH_DEBOUNCE_MS = 250;
+let sessionSearchTimer = 0;
+let sessionSearchSeq = 0;
+
+// Escaping happens per fragment so the highlights survive as HTML. Splitting on
+// a capturing group alternates [text, match, text, match, …]; the odd indexes
+// are the words the reader typed.
+function highlightSearchWords(text, words) {
+  const escaped = words
+    .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .filter(Boolean);
+  if (!escaped.length) return escapeHtml(text);
+  const pattern = new RegExp(`(${escaped.join('|')})`, 'gi');
+  return String(text).split(pattern)
+    .map((part, index) => (index % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+    .join('');
+}
+
+function renderSessionSearchResults(results, query) {
+  const words = query.trim().split(/\s+/).filter(Boolean);
+  if (!results.length) {
+    sessionList.innerHTML = `<div class="session-empty">${escapeHtml(t('sessions.searchEmpty', { query }))}</div>`;
+    return;
+  }
+  sessionList.innerHTML = results.map((s) => {
+    const labelText = s.label || s.firstMessage || String(s.id || '').slice(0, 12);
+    const stamp = formatSessionStamp(s.updatedAt || s.created);
+    const hits = (s.hits || [])
+      .map(hit => `<div class="search-snippet">${highlightSearchWords(hit.snippet || '', words)}</div>`)
+      .join('');
+    return `<div class="session-item search-result" data-sid="${escapeAttr(String(s.id || ''))}">
+      <div class="search-head">
+        <span class="session-icon">💬</span>
+        <span class="session-label" title="${escapeAttr(s.firstMessage || labelText)}">${escapeHtml(labelText)}</span>
+        ${stamp ? `<span class="session-time">${escapeHtml(stamp)}</span>` : ''}
+      </div>
+      ${hits}
+    </div>`;
+  }).join('');
+}
+
+async function runSessionSearch() {
+  const query = sidebarSearch.value.trim();
+  const seq = ++sessionSearchSeq;
+  if (!query) {
+    renderSessionList(state.sessions || []);
+    return;
+  }
+  sessionList.innerHTML = `<div class="session-empty">${escapeHtml(t('sessions.searching'))}</div>`;
+  try {
+    const results = await apiJSON('GET',
+      `api/sessions/search?q=${encodeURIComponent(query)}&limit=40`);
+    if (seq !== sessionSearchSeq) return; // a newer keystroke already won
+    renderSessionSearchResults(Array.isArray(results) ? results : [], query);
+  } catch (err) {
+    if (seq !== sessionSearchSeq) return;
+    sessionList.innerHTML = `<div class="session-empty">${escapeHtml(t('sessions.searchFailed', { message: err.message }))}</div>`;
+  }
+}
+
+function scheduleSessionSearch() {
+  clearTimeout(sessionSearchTimer);
+  sessionSearchTimer = setTimeout(runSessionSearch, SEARCH_DEBOUNCE_MS);
+}
+
+// Opening a hit also drops the reader on the first match inside the transcript,
+// using the in-conversation find bar. Selecting text that is already on screen
+// should not make them search again by hand.
+async function openSessionSearchResult(sid) {
+  const word = sidebarSearch.value.trim().split(/\s+/)[0] || '';
+  sidebarSearch.value = '';
+  sessionSearchSeq += 1;
+  // Restore the list here rather than relying on switchSession: opening the
+  // session that is already active returns early and would leave the reader
+  // looking at results for a query the box no longer contains.
+  renderSessionList(state.sessions || []);
+  await switchSession(sid);
+  if (word.length >= 2) find.openWith(word);
+}
+
+sidebarSearch?.addEventListener('input', scheduleSessionSearch);
+sidebarSearch?.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !sidebarSearch.value) return;
+  event.stopPropagation();
+  sidebarSearch.value = '';
+  sessionSearchSeq += 1;
+  renderSessionList(state.sessions || []);
+});
+sessionList.addEventListener('click', (event) => {
+  const row = event.target.closest('.search-result[data-sid]');
+  if (!row) return;
+  openSessionSearchResult(row.dataset.sid);
+});
 
 // History is global: pi stores sessions per working directory, so every
 // session carries the project it was started in. The sidebar groups by it, and
@@ -3372,6 +3512,7 @@ window.__fidere = {
   ruler,
   get rulerTicks() { return ruler?.getTicks() ?? []; },
   get rulerCurrentIndex() { return ruler?.getCurrentIndex() ?? 0; },
+  find,
 };
 
 // ── Init ──────────────────────────────────────────────────────────────────

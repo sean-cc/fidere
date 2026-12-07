@@ -22,6 +22,7 @@ import { imageSize, ocrTallImages } from './ocr.js';
 import { imageReferenceBlock, storeImage } from './image-store.js';
 import { viewImageTool } from './view-image.js';
 import { showImages } from './show-images.js';
+import { searchSessionTranscripts, warmSessionIndex } from './session-search.js';
 
 const {
   DefaultResourceLoader,
@@ -43,6 +44,9 @@ const CWD = process.cwd();
 const UPLOAD_DIR = path.resolve(CWD, '.fidere', 'uploads');
 // Pictures the conversation refers to stay here; the transcript keeps paths.
 const IMAGE_DIR = path.resolve(CWD, '.fidere', 'images');
+// pi writes one JSONL file per session here, grouped by project. The sidebar
+// list comes from the SDK; the full-text search reads these files directly.
+const SESSIONS_DIR = path.join(getAgentDir(), 'sessions');
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 // What one message may carry into a request. Every turn resends these images,
 // so the ceiling is the request body, not the disk. 4 x 1 MB keeps the body
@@ -893,6 +897,31 @@ async function listAllSessions() {
   }
 }
 
+// One shape for the sidebar and the search results. The SDK's SessionInfo
+// names these `path`, `created` and `modified` (Date objects); older names are
+// kept as fallbacks so the list keeps working if the SDK renames them again —
+// when this mapping drops the timestamps, the sidebar silently shows no dates.
+async function listSessionSummaries() {
+  const sessions = await listAllSessions();
+  const formatted = sessions.map(s => ({
+    id: s.id || s.sessionId,
+    file: s.path || s.file || s.sessionFile,
+    label: s.name || '',
+    firstMessage: stripAttachmentMarkers(s.firstMessage || '').replace(/\s+/g, ' ').slice(0, 160),
+    messageCount: s.messageCount || 0,
+    // Empty for sessions created before the SDK recorded a cwd; those run in
+    // whichever directory this process was launched from.
+    cwd: s.cwd || CWD,
+    cwdExists: sessionCwdExists(s.cwd),
+    created: isoTime(s.created),
+    updatedAt: isoTime(s.modified ?? s.updatedAt ?? s.mtime),
+  }));
+  // Most recent first, across every project. The sidebar and the startup
+  // "open the latest session" both rely on this order.
+  formatted.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  return formatted;
+}
+
 async function findSessionInfo(id) {
   if (!id) return undefined;
   const sessions = await listAllSessions();
@@ -1252,28 +1281,40 @@ const server = http.createServer(async (req, res) => {
   // ── API: List sessions ───────────────────────────────────────────────
   if (p === '/api/sessions' && req.method === 'GET') {
     try {
-      const sessions = await listAllSessions();
-      // The SDK's SessionInfo names these `path`, `created` and `modified`
-      // (Date objects). Older names are kept as fallbacks so the list keeps
-      // working if the SDK ever renames them again — when this mapping drops
-      // the timestamps, the sidebar silently shows no dates at all.
-      const formatted = sessions.map(s => ({
-        id: s.id || s.sessionId,
-        file: s.path || s.file || s.sessionFile,
-        label: s.name || '',
-        firstMessage: stripAttachmentMarkers(s.firstMessage || '').replace(/\s+/g, ' ').slice(0, 160),
-        messageCount: s.messageCount || 0,
-        // Empty for sessions created before the SDK recorded a cwd; those
-        // run in whichever directory this process was launched from.
-        cwd: s.cwd || CWD,
-        cwdExists: sessionCwdExists(s.cwd),
-        created: isoTime(s.created),
-        updatedAt: isoTime(s.modified ?? s.updatedAt ?? s.mtime),
-      }));
-      // Most recent first, across every project. The sidebar and the startup
-      // "open the latest session" both rely on this order.
-      formatted.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-      sendJSON(res, 200, formatted);
+      sendJSON(res, 200, await listSessionSummaries());
+    } catch (err) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return;
+  }
+
+  // ── API: Full-text search over session transcripts ───────────────────
+  // The list above only knows a session's label and first message. Searching
+  // for "that thing we decided in March" needs the dialogue inside the files.
+  // The index is warm after startup and incremental per file, so a query is
+  // normally a few milliseconds. Must stay above the /api/sessions/:id route,
+  // which would otherwise match "search" as an id.
+  if (p === '/api/sessions/search' && req.method === 'GET') {
+    const query = String(url.searchParams.get('q') || '').slice(0, 200);
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 40, 1), 100);
+    if (!query.trim()) {
+      sendJSON(res, 200, []);
+      return;
+    }
+    try {
+      const hits = await searchSessionTranscripts(SESSIONS_DIR, query, { limit });
+      const summaries = await listSessionSummaries();
+      const byFile = new Map(summaries.map(s => [s.file, s]));
+      const byId = new Map(summaries.map(s => [s.id, s]));
+      const results = hits.map((hit) => {
+        const meta = byFile.get(hit.file) || byId.get(hit.id);
+        if (!meta) return null;
+        return { ...meta, score: hit.score, hits: hit.hits };
+      }).filter(Boolean);
+      // A transcript can outlive its list entry only briefly (a file written
+      // by another pi process), but never show a row the sidebar cannot open.
+      res.setHeader('Cache-Control', 'no-store');
+      sendJSON(res, 200, results);
     } catch (err) {
       sendJSON(res, 500, { error: err.message });
     }
@@ -1910,6 +1951,10 @@ server.listen(PORT, HOST, () => {
   console.log(`\n  🚀 Fidere running at http://${displayHost}:${PORT}\n`);
   console.log(`  Listening on: ${HOST}:${PORT}`);
   console.log(`  Sessions directory: ${CWD}\n`);
+
+  // Reading every session file takes ~0.5 s; pay it in the background instead
+  // of inside the first search request.
+  warmSessionIndex(SESSIONS_DIR);
 
   if (DAEMON_ENABLED) {
     daemon.start();

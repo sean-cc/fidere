@@ -24,13 +24,15 @@ npm install --ignore-scripts
 | `npm run dev` | Same check, then start with `node --watch` |
 | `npm run setup` | Interactive provider/API-key setup |
 | `npm run start:awake` | macOS: keep the whole server awake |
-| `npm run smoke` | Headless Chrome UI smoke test (59 checks) |
+| `npm run smoke` | Headless Chrome UI smoke test (77 checks) |
 | `npm run test:prices` | Unit tests for the official price catalog and re-pricing |
 | `npm run test:markdown` | Unit tests for the hand-rolled table renderer |
 | `npm run test:defaults` | Unit tests for the default-model policy |
 | `npm run test:sdk` | Unit tests for the startup SDK version comparison |
 | `npm run daemon` | Run the scheduler on its own (`--list`, `--run <name>`, `--once`) |
 | `npm run test:daemon` | Unit tests for frontmatter, schedules, budgets and the ledger summary |
+| `npm run test:package` | Fails when what npm would publish does not match what the code imports or reads by path |
+| `npm run test:install` | Packs the tarball, installs it into an empty directory, starts it (needs network) |
 
 ## Localization
 
@@ -94,10 +96,12 @@ fidere/
 │   ├── markdown-test.mjs # Table renderer unit tests
 │   ├── default-models-test.mjs # Default-model policy tests
 │   └── smoke.mjs      # Headless Chrome smoke test
+├── session-search.js  # Full-text index over pi's JSONL session files
 ├── public/
 │   ├── index.html     # HTML shell
 │   ├── app.js         # App wiring, sessions, streaming orchestration
 │   ├── ruler.js       # Conversation timeline
+│   ├── find.js        # In-conversation find (⌘/Ctrl+F)
 │   ├── messages.js    # Message/attachment HTML rendering
 │   ├── markdown.js    # Markdown renderer
 │   ├── sse.js         # SSE event parser
@@ -116,7 +120,9 @@ fidere/
 - `server.js` wraps the pi SDK and exposes a small JSON/SSE API. It supports both the 0.x `AuthStorage` API and the 1.x `ModelRuntime` API.
 - Session messages are formatted with stable session-entry IDs. The frontend uses those IDs to branch from an earlier user message when editing/resending. The branch endpoint opens a separate `SessionManager` from the same file before calling `createBranchedSession`, because that API moves the manager's current leaf.
 - `public/sse.js` buffers partial SSE events across network chunks; never parse event lines before the block is complete.
+- `session-search.js` greps past conversations. The sidebar list from the SDK only carries a label and first message, so anything said inside a transcript was unfindable. The module reads pi's JSONL files (`~/.pi/agent/sessions/**/*.jsonl`), keeps user/assistant text only (system prompts and tool output are ~99% of the bytes and never worth searching), and caches per file by `(mtime, size)`. A cold pass over 270 MB takes ~0.5 s; a warm query is a few ms. `server.js` warms it after listen, `/api/sessions/search` joins the hits onto `listSessionSummaries()`, and the sidebar shows the snippets while its search box has a query.
 - `public/ruler.js` lays out one tick per user prompt, keeps a minimum visual gap, and switches to a scrolling window when prompts overflow.
+- `public/find.js` searches only the transcript (not the sidebar or the composer) and paints matches with the CSS Custom Highlight API, so streamed text is never wrapped or re-parented. Ranges are re-collected on a debounced `MutationObserver` while the bar is open; the collection is capped at 2000 matches and skips hidden (collapsed) blocks.
 - Assistant steps are grouped under one avatar and one copy/usage footer. The grouping key is the first assistant message ID for the group.
 - Streaming text is coalesced to at most one render per animation frame. Tool blocks are resolved by `data-tool-id` so they survive innerHTML rebuilds.
 - The details toggle adds `details-collapsed` to one `.msg-assistant`; CSS hides its `.thinking-block`, `.tool-block` and details-only steps. A live reply is expanded and collapses when the turn ends. Toggle state is captured/restored across `renderAllMessages`.
@@ -377,6 +383,26 @@ The test starts a temporary stub server and headless Chrome. It covers:
 - Empty-session welcome restoration
 
 It does not call a real model provider.
+
+## Packaging checks
+
+A checkout always contains every file, so nothing in the unit suite notices when
+the published tarball is incomplete — that is how 1.2.0 and 1.2.1 shipped
+without `show-images.js`. Two checks close that gap:
+
+- `npm run test:package` (every CI run) takes the file list from
+  `npm pack --dry-run --json`, then fails on a relative import that is not
+  published, a path named in `files` that no longer exists, or a resource that
+  is opened by a literal path (`.swift` sources, `templates/`, `public/`) but
+  missing from the tarball. Add a new module and CI tells you to list it.
+- `npm run test:install` (release gate, `publish.yml`) installs the packed
+  tarball into an empty directory with `HOME` pointing at a temp dir, starts
+  the server and requests `/api/version` and `/`. It catches what static checks
+  cannot: devDependencies used at runtime, an `engines` floor that the runtime
+  does not meet, and files npm drops for its own reasons.
+
+Both run before any upload: `publish` depends on the `install-smoke` job.
+If a run fails, the temp directory is kept and its path printed.
 
 ## Upgrading the pi SDK
 
