@@ -1273,9 +1273,32 @@ async function loadSessionList() {
     // list is what the search replaced, so re-run the query instead.
     if (sidebarSearch.value.trim()) runSessionSearch();
     else renderSessionList(state.sessions);
+    scheduleTitleRefresh();
   } catch {
     sessionList.innerHTML = `<div class="session-item" style="opacity:0.5">${escapeHtml(t('sessions.empty'))}</div>`;
   }
+}
+
+// A generated title is written a second or two after the list was loaded, so a
+// brand-new conversation would sit on its first line until the next refresh.
+// While the session on screen is still waiting for its title, look again a few
+// times; the counter keeps an offline provider from polling forever.
+let titleRefreshTimer = 0;
+let titleRefreshTries = 0;
+const TITLE_REFRESH_TRIES = 6;
+
+function scheduleTitleRefresh() {
+  clearTimeout(titleRefreshTimer);
+  const waiting = (state.sessions || []).some(s => s.id === state.sessionId && s.titlePending && !s.label);
+  if (!waiting || titleRefreshTries >= TITLE_REFRESH_TRIES) {
+    if (!waiting) titleRefreshTries = 0;
+    return;
+  }
+  titleRefreshTries += 1;
+  titleRefreshTimer = setTimeout(() => {
+    if (state.sessionId && state.isStreaming) return; // the turn end refreshes anyway
+    loadSessionList();
+  }, 3000);
 }
 
 /* ── Session search ──────────────────────────────────────────────────────
@@ -1432,7 +1455,12 @@ function renderSessionList(sessions) {
   // the project changes.
   let prevCwd = null;
   sessionList.innerHTML = sessions.map(s => {
-    const label = s.label || escapeHtml(s.firstMessage || '').slice(0, 50) || s.id.slice(0, 8);
+    // label already carries the best available title: a name the user set,
+    // otherwise the generated one. Falling back to the first message is what
+    // every session did before titles existed.
+    const labelText = s.label || (s.firstMessage || '').slice(0, 50) || String(s.id || '').slice(0, 8);
+    const label = escapeHtml(labelText);
+    const tooltip = [s.label, s.firstMessage].filter(Boolean).join('\n') || String(s.id || '');
     const active = s.id === state.sessionId ? ' active' : '';
     const stampSource = s.updatedAt || s.created;
     const stamp = formatSessionStamp(stampSource);
@@ -1454,12 +1482,60 @@ function renderSessionList(sessions) {
     return `${group}
       <div class="session-item${active}" data-sid="${s.id}" onclick="switchSession('${s.id}')">
         <span class="session-icon">💬</span>
-        <span class="session-label" title="${escapeHtml(s.firstMessage || s.id)}">${label}</span>
+        <span class="session-label" title="${escapeAttr(tooltip)}">${label}</span>
         ${stamp ? `<span class="session-time"${stampTitle}>${escapeHtml(stamp)}</span>` : ''}
+        <button class="session-rename" onclick="startRenameSession(event, '${s.id}')" title="${escapeAttr(t('sessions.rename'))}" aria-label="${escapeAttr(t('sessions.rename'))}">✎</button>
         <button class="session-delete" onclick="deleteSession(event, '${s.id}')" title="${escapeAttr(t('sessions.delete'))}">×</button>
       </div>`;
   }).join('');
 }
+
+// Renaming happens in place: the label becomes an input, Enter or blur saves,
+// Escape cancels. The new name goes to the server as a pi `session_info` entry,
+// so it also shows up in the TUI, and it outranks any generated title.
+window.startRenameSession = function (event, sid) {
+  event.stopPropagation();
+  const item = event.target.closest('.session-item');
+  const labelEl = item?.querySelector('.session-label');
+  if (!labelEl) return;
+  // A second click on the pencil while the input is already open must not
+  // replace the half-typed value with a fresh input.
+  if (item.querySelector('.session-rename-input')) return;
+  const session = (state.sessions || []).find(x => x.id === sid);
+  const current = session?.label || '';
+  const input = document.createElement('input');
+  input.className = 'session-rename-input';
+  input.value = current;
+  input.placeholder = t('sessions.renamePlaceholder');
+  input.maxLength = 60;
+  input.setAttribute('aria-label', t('sessions.rename'));
+  labelEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const next = input.value.replace(/\s+/g, ' ').trim();
+    if (!save || next === current) {
+      await loadSessionList();
+      return;
+    }
+    try {
+      await apiJSON('PATCH', `api/sessions/${sid}/title`, { title: next });
+    } catch (err) {
+      showError(t('sessions.renameFailed', { message: err.message }));
+    }
+    await loadSessionList();
+  };
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+};
 
 /* ── Sidebar width ────────────────────────────────────────────────────────
  * Desktop only: drag the right edge, or focus the handle and use the arrow

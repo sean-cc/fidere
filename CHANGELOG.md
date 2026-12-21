@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.3 — 2026-12-26
+
+### Session titles
+
+The sidebar used to label every session with the first line of its question,
+which says what was typed, not what the conversation turned out to be about.
+Sessions with no name now get a short title written from their opening
+exchange: one `deepseek-flash` call (about 600 tokens, a fraction of a cent) per
+session, queued newest-first in the background so a refreshed list never waits
+on it. Generated titles live in `~/.pi/agent/fidere-session-titles.json` — the
+transcripts stay as pi wrote them, and a generated title can never be mistaken
+for a name the user chose. `FIDERE_AUTO_TITLES=off` turns generation off.
+
+A name the user sets always wins. Hovering a sidebar row shows a pencil: the
+label turns into an input, `Enter`/blur saves and `Esc` cancels. The name is
+appended to the transcript as a pi `session_info` entry — the same place the
+TUI reads its title from — through `PATCH /api/sessions/:id/title`, so one
+rename shows up in both places. Saving a name drops the generated title, so
+clearing the name later asks for a fresh one instead of resurrecting the old
+guess.
+
+- `session-titles.js` (store + one-at-a-time queue + retry window),
+  `sessionDialogue()` in `session-search.js`, `PATCH /api/sessions/:id/title`
+- three new `sessions.rename*` strings in all seven locales
+- `scripts/session-titles-test.mjs` (`npm run test:titles`)
+
 ## 1.2.2 — 2026-12-07
 
 ### Search past conversations

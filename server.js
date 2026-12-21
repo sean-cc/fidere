@@ -14,7 +14,7 @@ import {
   refreshOfficialPrices,
   resolveUsageCost,
 } from './prices.js';
-import { chooseInitialModel } from './default-models.js';
+import { chooseInitialModel, recommendedDefaultModel } from './default-models.js';
 import { createDaemon, loadWorkflows } from './daemon.js';
 import { summarizeDay } from './runner.js';
 import { shrinkToolImages, pruneContextImages } from './images.js';
@@ -22,7 +22,8 @@ import { imageSize, ocrTallImages } from './ocr.js';
 import { imageReferenceBlock, storeImage } from './image-store.js';
 import { viewImageTool } from './view-image.js';
 import { showImages } from './show-images.js';
-import { searchSessionTranscripts, warmSessionIndex } from './session-search.js';
+import { searchSessionTranscripts, warmSessionIndex, sessionDialogue } from './session-search.js';
+import { createSessionTitles, cleanTitle } from './session-titles.js';
 
 const {
   DefaultResourceLoader,
@@ -897,28 +898,134 @@ async function listAllSessions() {
   }
 }
 
+// ── Generated session titles ───────────────────────────────────────────────
+// A session with no name used to show the first line of its question in the
+// sidebar. That says what was typed, not what the conversation was about, so
+// one cheap model call turns the opening exchange into a short title. Names the
+// user sets live in the transcript (`session_info`); these live in a small
+// JSON file (see session-titles.js), and a user-set name always wins.
+const TITLE_STORE = path.join(getAgentDir(), 'fidere-session-titles.json');
+// FIDERE_AUTO_TITLES=off keeps the sidebar on first-message labels and stops
+// every model call; renaming by hand still works.
+const AUTO_TITLES_ENABLED = !/^(0|off|false|no)$/i.test(String(process.env.FIDERE_AUTO_TITLES || ''));
+
+const TITLE_PROMPT = [
+  '你在为一段对话起标题，标题会显示在聊天软件的会话列表里。',
+  '根据下面的对话摘录，写一个能概括整段对话内容与目的的新标题。',
+  '要求：',
+  '- 用对话使用的语言来写；中文 6~18 个字，其他语言不超过 60 个字符；',
+  '- 忠实于内容，不要照抄第一句提问，不要编造对话里没有的事；',
+  '- 只输出标题本身，不要引号、书名号、序号、结尾标点，也不要“标题：”前缀。',
+].join('\n');
+
+/** The cheapest sensible model for a job that costs ~600 tokens per title. */
+function pickTitleModel() {
+  let available;
+  try {
+    available = refreshModelRegistry().getAvailable();
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(available) || !available.length) return null;
+  const recommended = recommendedDefaultModel(available, 'deepseek');
+  if (recommended) return recommended;
+  // No recommended model configured: fall back to the cheapest text model
+  // rather than the user's (possibly expensive) chat default.
+  const priced = available.filter(m => (m.input || ['text']).includes('text')
+    && ((m.cost?.input || 0) + (m.cost?.output || 0)) > 0);
+  priced.sort((a, b) => (a.cost.input + a.cost.output) - (b.cost.input + b.cost.output));
+  return priced[0] || available.find(m => (m.input || ['text']).includes('text')) || null;
+}
+
+async function generateSessionTitle({ id, file }) {
+  const dialogue = await sessionDialogue(SESSIONS_DIR, { id, file });
+  const firstUser = dialogue.find(e => e.role === 'user')?.text || '';
+  const firstAssistant = dialogue.find(e => e.role === 'assistant')?.text || '';
+  const lastAssistant = [...dialogue].reverse().find(e => e.role === 'assistant')?.text || '';
+  const excerpt = [
+    firstUser && `用户：${firstUser.slice(0, 400)}`,
+    firstAssistant && `助手：${firstAssistant.slice(0, 400)}`,
+    lastAssistant && lastAssistant !== firstAssistant && `（后面的助手回复）${lastAssistant.slice(0, 200)}`,
+  ].filter(Boolean).join('\n');
+  if (!excerpt) return '';
+
+  const model = pickTitleModel();
+  if (!model) return '';
+
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('title request timed out')), 30_000);
+    timer.unref?.();
+  });
+  try {
+    const message = await Promise.race([
+      refreshModelRegistry().complete(model, {
+        messages: [{ role: 'user', content: `${TITLE_PROMPT}\n\n${excerpt}`, timestamp: Date.now() }],
+      }, { maxTokens: 64, temperature: 0.2 }),
+      timeout,
+    ]);
+    if (!message || message.stopReason === 'error') return '';
+    const text = (message.content || [])
+      .filter(block => block?.type === 'text')
+      .map(block => block.text)
+      .join(' ');
+    return cleanTitle(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const sessionTitles = createSessionTitles({
+  file: TITLE_STORE,
+  generate: generateSessionTitle,
+  // No batch cap: each session is attempted once (and at most once per
+  // RETRY_AFTER_MS after a failure), so old history is filled in newest-first
+  // and a brand-new session is never starved behind an old backlog.
+  maxPerRun: Infinity,
+});
+
 // One shape for the sidebar and the search results. The SDK's SessionInfo
 // names these `path`, `created` and `modified` (Date objects); older names are
 // kept as fallbacks so the list keeps working if the SDK renames them again —
 // when this mapping drops the timestamps, the sidebar silently shows no dates.
 async function listSessionSummaries() {
   const sessions = await listAllSessions();
-  const formatted = sessions.map(s => ({
-    id: s.id || s.sessionId,
-    file: s.path || s.file || s.sessionFile,
-    label: s.name || '',
-    firstMessage: stripAttachmentMarkers(s.firstMessage || '').replace(/\s+/g, ' ').slice(0, 160),
-    messageCount: s.messageCount || 0,
-    // Empty for sessions created before the SDK recorded a cwd; those run in
-    // whichever directory this process was launched from.
-    cwd: s.cwd || CWD,
-    cwdExists: sessionCwdExists(s.cwd),
-    created: isoTime(s.created),
-    updatedAt: isoTime(s.modified ?? s.updatedAt ?? s.mtime),
-  }));
+  const formatted = sessions.map((s) => {
+    const id = s.id || s.sessionId;
+    const file = s.path || s.file || s.sessionFile;
+    const manual = s.name || '';
+    const auto = manual ? '' : sessionTitles.get(id);
+    return {
+      id,
+      file,
+      // A name the user (or pi's TUI) set always wins; otherwise the generated
+      // title; otherwise the sidebar falls back to the first message.
+      label: manual || auto || '',
+      titleSource: manual ? 'manual' : (auto ? 'auto' : ''),
+      firstMessage: stripAttachmentMarkers(s.firstMessage || '').replace(/\s+/g, ' ').slice(0, 160),
+      messageCount: s.messageCount || 0,
+      // Empty for sessions created before the SDK recorded a cwd; those run in
+      // whichever directory this process was launched from.
+      cwd: s.cwd || CWD,
+      cwdExists: sessionCwdExists(s.cwd),
+      created: isoTime(s.created),
+      updatedAt: isoTime(s.modified ?? s.updatedAt ?? s.mtime),
+    };
+  });
   // Most recent first, across every project. The sidebar and the startup
   // "open the latest session" both rely on this order.
   formatted.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  // Ask for titles after sorting so a burst of untitled history is generated
+  // newest-first. The queue is idempotent: a sidebar refresh that arrives while
+  // a title is being written does not start a second model call.
+  for (const s of formatted) {
+    if (AUTO_TITLES_ENABLED && !s.titleSource && s.messageCount > 0) {
+      sessionTitles.ensureQueued({ id: s.id, file: s.file });
+    }
+    // Told to the UI so a session on screen can look again in a couple of
+    // seconds instead of keeping its first line until the next click.
+    s.titlePending = sessionTitles.isPending(s.id);
+  }
   return formatted;
 }
 
@@ -1904,6 +2011,36 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ── API: Rename session ──────────────────────────────────────────────
+  // The name is appended to the transcript as a pi `session_info` entry — the
+  // same place the TUI reads its title from — so one rename shows up in both.
+  // An empty string clears the name and lets the generated title take over.
+  const titleMatch = p.match(/^\/api\/sessions\/([^/]+)\/title$/);
+  if (titleMatch && req.method === 'PATCH') {
+    const sid = titleMatch[1];
+    const body = await parseBody(req);
+    const title = String(body.title ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    try {
+      let manager = activeSessions.get(sid)?.session?.sessionManager;
+      if (!manager) {
+        const found = await findSessionInfo(sid);
+        if (!found) { sendJSON(res, 404, { error: 'Session not found' }); return; }
+        // Opening just the manager is enough to append: no agent session is
+        // created for a rename.
+        manager = SessionManager.open(found.path);
+      }
+      manager.appendSessionInfo(title);
+      // A manual name wins, so the generated title is dropped: clearing the
+      // name later should ask for a fresh one instead of showing the old guess.
+      if (title) sessionTitles.clearGenerated(sid);
+      else sessionTitles.ensureQueued({ id: sid, file: null }, { front: true });
+      sendJSON(res, 200, { title, titleSource: title ? 'manual' : '' });
+    } catch (err) {
+      sendJSON(res, 500, { error: err.message });
+    }
+    return;
+  }
+
   // ── API: Delete session ──────────────────────────────────────────────
   const deleteMatch = p.match(/^\/api\/sessions\/([^/]+)$/);
   if (deleteMatch && req.method === 'DELETE') {
@@ -1913,6 +2050,7 @@ const server = http.createServer(async (req, res) => {
       try { entry.session.dispose(); } catch {}
       activeSessions.delete(sid);
     }
+    sessionTitles.forget(sid);
     // Also try to delete the file
     try {
       const found = await findSessionInfo(sid);

@@ -197,6 +197,24 @@ export async function searchSessionTranscripts(root, query, { limit = 40 } = {})
   return results.slice(0, limit);
 }
 
+/**
+ * Plain user/assistant text of one session, straight from the warm index.
+ * Used to generate the session title; [] means the session is not indexed (or
+ * has no dialogue yet), which is a reason to wait, not a reason to fail.
+ */
+export async function sessionDialogue(root, { id, file } = {}) {
+  await ensureSessionIndex(root);
+  if (file) {
+    const byFile = cache.get(file);
+    if (byFile) return byFile.entries;
+  }
+  if (!id) return [];
+  for (const session of cache.values()) {
+    if (session.id === id) return session.entries;
+  }
+  return [];
+}
+
 /** Test hook: forget the cache so a fixture directory is read from scratch. */
 export function resetSessionIndex() {
   cache.clear();
