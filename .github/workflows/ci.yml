@@ -50,6 +50,12 @@ jobs:
       - name: default models
         run: npm run test:defaults
 
+      - name: session titles
+        run: npm run test:titles
+
+      - name: restart client
+        run: npm run test:restart
+
       - name: image budget
         run: npm run test:images
 

@@ -78,3 +78,33 @@ export function imageReferenceBlock(images){
     }),
   ].join('\n');
 }
+
+/**
+ * The URL a stored picture is served from. /api/local takes an absolute
+ * filesystem path; pictures in the content-addressed store never change under
+ * a given name, so the server may cache them forever.
+ */
+export function imageUrl(file){
+  return `/api/local?path=${encodeURIComponent(file)}`;
+}
+
+/**
+ * Turn an inline image block from a transcript (or a tool result) into the
+ * small `{ mimeType, url }` the browser receives. Storing the bytes once and
+ * handing out a URL instead of echoing base64 back matters: a 500-message
+ * session was 16.7 MB of JSON, 15 MB of it duplicated base64 pictures.
+ *
+ * Returns null for a block without usable image data, so a malformed entry
+ * drops out instead of breaking the whole transcript response.
+ */
+export function storedImage(block, dir){
+  const data = typeof block?.data === 'string' ? block.data : block?.source?.data;
+  const mimeType = block?.mimeType || block?.source?.mediaType || 'image/png';
+  if (typeof data !== 'string' || !data) return null;
+  let buffer;
+  try { buffer = Buffer.from(data, 'base64'); } catch { return null; }
+  if (!buffer.length) return null;
+  const file = storeImage(dir, buffer, mimeType);
+  if (!file) return null;
+  return { mimeType, url: imageUrl(file) };
+}

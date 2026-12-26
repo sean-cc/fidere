@@ -1,6 +1,6 @@
 {
   "name": "@sean-cc/fidere",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "A small agent workspace in the browser, built on the pi SDK.",
   "type": "module",
   "license": "MIT",
@@ -73,10 +73,11 @@
     "test:markdown": "node --test scripts/markdown-test.mjs",
     "test:defaults": "node --test scripts/default-models-test.mjs",
     "test:titles": "node --test scripts/session-titles-test.mjs",
+    "test:restart": "node --test scripts/start-restart-test.mjs",
     "start:awake": "caffeinate -ims node scripts/start.mjs",
     "setup": "node scripts/setup.mjs",
     "test:sdk": "node --test scripts/start-test.mjs",
-    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:titles && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard && npm run test:gateway && npm run test:package",
+    "test": "npm run test:prices && npm run test:markdown && npm run test:defaults && npm run test:titles && npm run test:restart && npm run test:images && npm run test:sdk && npm run test:daemon && npm run test:guard && npm run test:gateway && npm run test:package",
     "daemon": "node daemon.js",
     "test:daemon": "node --test scripts/daemon-test.mjs",
     "test:guard": "node --test scripts/guard-test.mjs",
@@ -87,6 +88,6 @@
     "test:gateway": "node --test scripts/gateway-test.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.8.0"
+    "@earendil-works/pi-coding-agent": "^1.12.0"
   }
 }

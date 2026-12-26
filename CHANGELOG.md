@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.2.4 — 2026-12-26
+
+### Restart without killing the caller
+
+The server is the parent of every agent turn and of the shell a tool runs in,
+so stopping it from the outside took the caller down with it whenever the
+caller was one of those turns — asking the running assistant to restart fidere
+killed the conversation it was answering in. `POST /api/restart` now replaces
+the process from the inside: it spawns a detached copy that survives the old
+process exit and retries the bind until the port is free, and the old process
+lets go only after the replacement exists. A turn that is still generating is
+refused with 409 instead of losing its stream.
+
+`fidere restart` calls the endpoint and waits for the new pid; the About panel
+has a Restart server button that reloads once the replacement answers. The
+replacement runs with `FIDERE_RESTARTED=1`, so a plain second start that finds
+the port busy still fails loudly.
+
+- `POST /api/restart` and `restartServer()` in `server.js`
+- `restartRunningServer()` in `scripts/start.mjs` (`fidere restart`)
+- `scripts/start-restart-test.mjs`
+
+### Opening a long session no longer ships its pictures
+
+`/api/sessions/:id` returned transcript pictures as inline base64, twice per
+picture (`data` and `dataUrl`): a 504-message session was 16.7 MB of JSON, 15 MB
+of it base64 for 87 screenshots. Tool images and legacy inline attachments are
+now written once to the content-addressed store under `.fidere/images/` and the
+response carries a small URL instead — the same session is 1.5 MB, and
+`/api/local` serves those files `immutable` because the name is the hash. The
+JSONL stays exactly as pi wrote it.
+
+The transcript also renders its last page first (40 messages) with a "load
+earlier messages" button at the top. ⌘F expands the full history before
+searching, so find still sees every match.
+
+- `storedImage()` / `imageUrl()` in `image-store.js`
+- `renderedStart` / `loadEarlierMessages()` in `public/app.js`
+- `chat.loadEarlier` in all seven locales
+
 ## 1.2.3 — 2026-12-26
 
 ### Session titles

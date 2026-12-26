@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
@@ -110,6 +111,74 @@ function startServer(extraArgs) {
   });
 }
 
+// `fidere restart` asks the running server to replace itself. Going through
+// the server's own endpoint matters: the server is the parent of every agent
+// turn and shell, so a signal from the outside would kill the caller too when
+// the caller is one of those turns.
+function serverBaseUrl() {
+  const rawHost = process.env.FIDERE_HOST || process.env.HOST || '127.0.0.1';
+  const host = rawHost === '0.0.0.0' || rawHost === '::' ? '127.0.0.1' : rawHost;
+  const port = process.env.FIDERE_PORT || process.env.PORT || 3000;
+  return `http://${host}:${port}`;
+}
+
+export async function restartRunningServer({ baseUrl = serverBaseUrl(), token } = {}) {
+  let accessToken = String(token ?? process.env.FIDERE_TOKEN ?? '').trim();
+  if (!accessToken) {
+    try {
+      accessToken = (await readFile(path.join(os.homedir(), '.pi', 'agent', 'fidere-token'), 'utf8')).trim();
+    } catch {}
+  }
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+
+  let before = null;
+  try {
+    const res = await fetch(`${baseUrl}/api/version`, { headers, signal: AbortSignal.timeout(3000) });
+    if (res.status === 401) {
+      console.error('  Could not authenticate: no access token matched the running server.');
+      return 1;
+    }
+    if (!res.ok) {
+      console.error(`  ${baseUrl} answered HTTP ${res.status}; not restarting.`);
+      return 1;
+    }
+    before = await res.json();
+  } catch (err) {
+    console.error(`  Fidere is not running at ${baseUrl} (${err.message}).`);
+    return 1;
+  }
+
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/api/restart`, { method: 'POST', headers, signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    console.error(`  Restart request failed: ${err.message}`);
+    return 1;
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    console.error(`  ${body.error || `HTTP ${res.status}`}`);
+    return 1;
+  }
+
+  console.log('  Restarting fidere…');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      const probe = await fetch(`${baseUrl}/api/version`, { headers, signal: AbortSignal.timeout(2000) });
+      if (!probe.ok) continue;
+      const after = await probe.json();
+      if (after.pid !== before.pid || after.startedAt !== before.startedAt) {
+        console.log(`  Fidere restarted: pid ${after.pid} · v${after.version} · started ${after.startedAt}`);
+        return 0;
+      }
+    } catch {}
+  }
+  console.error('  Timed out waiting for Fidere to come back.');
+  return 1;
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -119,6 +188,10 @@ async function main() {
   // thing to ask of anyone.
   if (args.includes('--setup')) {
     return run(process.execPath, [path.join(ROOT, 'scripts', 'setup.mjs')]);
+  }
+
+  if (args[0] === 'restart') {
+    return restartRunningServer();
   }
 
   const mode = (process.env.FIDERE_SDK_UPDATE || '').toLowerCase();

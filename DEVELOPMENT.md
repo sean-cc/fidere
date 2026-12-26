@@ -310,6 +310,7 @@ only and is skipped on Linux.
 | POST | `/api/logout` | Clear both cookies |
 | GET | `/api/auth` | Session probe used by the UI before its first data call |
 | GET | `/api/health` | Health check |
+| POST | `/api/restart` | Replace the server process with a detached copy (409 while a turn is generating); `fidere restart` calls this |
 | GET | `/api/tasks` | Workflows, next run time, and today's summary |
 | POST | `/api/tasks/:name/run` | Start a workflow now (returns 202) |
 | GET | `/api/tasks/:name/runs` | Last 50 ledger records for one workflow |
@@ -325,6 +326,7 @@ only and is skipped on Linux.
 | POST | `/api/sessions/:id/branch` | Branch from a historical user entry |
 | POST | `/api/sessions/:id/compact` | Compact context |
 | POST | `/api/sessions/:id/abort` | Abort the current run |
+| PATCH | `/api/sessions/:id/title` | Set (or clear, `""`) the session name as a pi `session_info` entry |
 | DELETE | `/api/sessions/:id` | Delete a session |
 
 ## Official Prices

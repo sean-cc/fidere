@@ -30,7 +30,7 @@ export function renderMessageAttachments(attachments, images) {
       name: `image-${index + 1}`,
       mimeType: img.mimeType,
       kind: 'image',
-      url: img.dataUrl || (img.data ? `data:${img.mimeType};base64,${img.data}` : ''),
+      url: img.url || img.dataUrl || (img.data ? `data:${img.mimeType};base64,${img.data}` : ''),
     }));
   }
   if (!list.length) return '';
@@ -98,7 +98,7 @@ export function renderToolCall(tc, index) {
 export function renderToolImages(images) {
   if (!Array.isArray(images) || !images.length) return '';
   const cards = images.map((img, i) => {
-    const url = img.dataUrl || (img.data ? `data:${img.mimeType || 'image/png'};base64,${img.data}` : '');
+    const url = img.url || img.dataUrl || (img.data ? `data:${img.mimeType || 'image/png'};base64,${img.data}` : '');
     if (!url) return '';
     const mime = escapeHtml(img.mimeType || 'image');
     return `<a class="tool-image" href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer" title="${mime}">

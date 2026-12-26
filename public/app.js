@@ -353,7 +353,41 @@ async function renderAbout() {
   rows.push(aboutRow(t('about.started'),
     [formatVersionTime(info.startedAt), uptime].filter(Boolean).join(' · ')));
 
-  body.innerHTML = `<div class="about-list">${rows.join('')}</div>`;
+  body.innerHTML = `<div class="about-list">${rows.join('')}</div>
+    <div class="about-actions">
+      <button type="button" class="btn-about-restart" id="btnRestartServer">${escapeHtml(t('about.restart'))}</button>
+      <span class="about-restart-status" id="aboutRestartStatus" role="status"></span>
+    </div>`;
+  $('#btnRestartServer')?.addEventListener('click', restartServerFromUi);
+}
+
+// The server replaces itself through POST /api/restart (it is the parent of
+// every agent turn, so a restart has to come from inside). Once the request
+// is accepted the old process exits; poll until the replacement answers, then
+// reload into it.
+async function restartServerFromUi() {
+  if (!confirm(t('about.restartConfirm'))) return;
+  const btn = $('#btnRestartServer');
+  const status = $('#aboutRestartStatus');
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = t('about.restarting');
+  try {
+    await api('POST', 'api/restart');
+  } catch (err) {
+    if (status) status.textContent = t('about.restartFailed', { message: err.message });
+    if (btn) btn.disabled = false;
+    return;
+  }
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      const probe = await fetch('api/auth', { cache: 'no-store' });
+      if (probe.ok) { location.reload(); return; }
+    } catch {}
+  }
+  if (status) status.textContent = t('about.restartFailed', { message: 'timeout' });
+  if (btn) btn.disabled = false;
 }
 
 async function openAbout() {
@@ -909,7 +943,7 @@ function appendMessage(msg) {
     updateMessageCopyButton(last);
     updateMessageMeta(last);
     refreshMessageDetails(last);
-    if (!stickToBottom) markNewOutput();
+    if (!stickToBottom && !loadingEarlier) markNewOutput();
     scrollToBottom();
     return last;
   }
@@ -917,7 +951,7 @@ function appendMessage(msg) {
   const el = createMessageElement(msg);
   el._messages = [msg];
   chatMessages.appendChild(el);
-  if (!stickToBottom) markNewOutput();
+  if (!stickToBottom && !loadingEarlier) markNewOutput();
   scrollToBottom();
   attachCodeCopyHandlers(el);
   updateMessageCopyButton(el);
@@ -1128,6 +1162,7 @@ document.addEventListener('keydown', (event) => {
   // searching an empty transcript is pointless: leave the browser's own find.
   if (!$('#loginOverlay')?.classList.contains('hidden')) return;
   event.preventDefault();
+  ensureAllMessagesRendered();
   find.open();
 });
 
@@ -1870,7 +1905,78 @@ function restoreMessageOpenState(state) {
   $$('.msg-assistant', chatMessages).forEach(msgEl => refreshMessageDetails(msgEl));
 }
 
-function renderAllMessages({ forceScroll = true } = {}) {
+// A long session renders its tail first instead of every message at once.
+// Building hundreds of bubbles (and pulling in every picture) is what made
+// opening a big history slow. The reader almost always wants the end of the
+// transcript; the button at the top pulls in the previous page when they
+// scroll up. Searching (⌘F) expands everything first, because find.js walks
+// the DOM and would otherwise skip the collapsed part of the history.
+const RENDER_PAGE_SIZE = 40;
+let renderedStart = 0;
+// True while older messages are being prepended: appendMessage must not treat
+// them as new output and light up the jump-to-latest button.
+let loadingEarlier = false;
+
+function updateLoadEarlierButton() {
+  let el = chatMessages.querySelector('.load-earlier');
+  if (renderedStart <= 0) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'load-earlier';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-load-earlier';
+    btn.addEventListener('click', loadEarlierMessages);
+    el.appendChild(btn);
+  }
+  chatMessages.prepend(el);
+  el.querySelector('.btn-load-earlier').textContent = t('chat.loadEarlier', { count: renderedStart });
+}
+
+function loadEarlierMessages() {
+  const oldStart = renderedStart;
+  if (oldStart <= 0) return;
+  const previousHeight = chatMessages.scrollHeight;
+  const previousTop = chatMessages.scrollTop;
+  chatMessages.querySelector('.load-earlier')?.remove();
+
+  // Move the rendered nodes aside without destroying them: listeners, open
+  // tool blocks and already decoded pictures stay as the reader left them.
+  const existing = document.createDocumentFragment();
+  while (chatMessages.firstChild) existing.appendChild(chatMessages.firstChild);
+
+  let nextStart = Math.max(0, oldStart - RENDER_PAGE_SIZE);
+  // Never cut through a turn: consecutive assistant steps merge into one
+  // bubble, and starting in the middle of one leaves two avatars for one reply.
+  while (nextStart > 0 && state.messages[nextStart].role === 'assistant') nextStart -= 1;
+
+  loadingEarlier = true;
+  try {
+    for (let i = nextStart; i < oldStart; i += 1) appendMessage(state.messages[i]);
+  } finally {
+    loadingEarlier = false;
+  }
+  chatMessages.appendChild(existing);
+  renderedStart = nextStart;
+  updateLoadEarlierButton();
+
+  if (stickToBottom) {
+    scrollToBottom(true);
+  } else {
+    // Keep the reader's place: the transcript just got taller above them.
+    chatMessages.scrollTop = previousTop + (chatMessages.scrollHeight - previousHeight);
+    lastScrollTop = chatMessages.scrollTop;
+    hasNewOutput = false;
+    updateScrollBottomButton();
+  }
+  ruler?.markOffsetsDirty();
+  ruler?.scheduleUpdate();
+}
+
+function renderAllMessages({ forceScroll = true, expandAll = false } = {}) {
   const previousScrollTop = chatMessages.scrollTop;
   const wasStick = stickToBottom;
   const openState = captureMessageOpenState();
@@ -1878,6 +1984,7 @@ function renderAllMessages({ forceScroll = true } = {}) {
   // Remove existing messages
   const existing = $$('.msg', chatMessages);
   existing.forEach(el => el.remove());
+  chatMessages.querySelector('.load-earlier')?.remove();
 
   // Show the welcome screen for an empty session; remove it otherwise.
   const welcome = $('.welcome', chatMessages);
@@ -1887,9 +1994,15 @@ function renderAllMessages({ forceScroll = true } = {}) {
     chatMessages.appendChild(welcomeTemplate.cloneNode(true));
   }
 
-  for (const msg of state.messages) {
-    appendMessage(msg);
+  const total = state.messages.length;
+  renderedStart = expandAll ? 0 : Math.max(0, total - RENDER_PAGE_SIZE);
+  // Start the slice at the beginning of a turn (a user message or a summary),
+  // for the same reason loadEarlierMessages never starts on an assistant step.
+  while (renderedStart > 0 && state.messages[renderedStart].role === 'assistant') renderedStart -= 1;
+  for (let i = renderedStart; i < total; i += 1) {
+    appendMessage(state.messages[i]);
   }
+  updateLoadEarlierButton();
 
   restoreMessageOpenState(openState);
   updateSidebarUsage();
@@ -1902,6 +2015,20 @@ function renderAllMessages({ forceScroll = true } = {}) {
     // keep the reader where they were; scroll events will re-evaluate stick.
     chatMessages.scrollTop = previousScrollTop;
     markNewOutput();
+  }
+}
+
+// Find (⌘F) walks the rendered DOM, so anything not rendered yet would be
+// silently skipped. Render the full transcript once before searching.
+function ensureAllMessagesRendered() {
+  if (renderedStart <= 0) return;
+  const previousTop = chatMessages.scrollTop;
+  renderAllMessages({ forceScroll: false, expandAll: true });
+  if (stickToBottom) {
+    scrollToBottom(true);
+  } else {
+    chatMessages.scrollTop = previousTop;
+    lastScrollTop = chatMessages.scrollTop;
   }
 }
 

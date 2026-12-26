@@ -19,7 +19,7 @@ import { createDaemon, loadWorkflows } from './daemon.js';
 import { summarizeDay } from './runner.js';
 import { shrinkToolImages, pruneContextImages } from './images.js';
 import { imageSize, ocrTallImages } from './ocr.js';
-import { imageReferenceBlock, storeImage } from './image-store.js';
+import { imageReferenceBlock, storeImage, storedImage } from './image-store.js';
 import { viewImageTool } from './view-image.js';
 import { showImages } from './show-images.js';
 import { searchSessionTranscripts, warmSessionIndex, sessionDialogue } from './session-search.js';
@@ -692,9 +692,9 @@ function extractToolImages(result) {
     : Array.isArray(result) ? result : [];
   const out = [];
   for (const block of blocks){
-    if (!block || block.type !== 'image' || typeof block.data !== 'string') continue;
-    const mimeType = block.mimeType || block.source?.mediaType || 'image/png';
-    out.push({ mimeType, data: block.data, dataUrl: `data:${mimeType};base64,${block.data}` });
+    if (!block || block.type !== 'image') continue;
+    const image = storedImage(block, IMAGE_DIR);
+    if (image) out.push(image);
   }
   return out;
 }
@@ -857,11 +857,8 @@ function formatMessages(messages, entryIdByMessage = null) {
         } else if (block.type === 'thinking') {
           thinking += block.thinking || '';
         } else if (block.type === 'image') {
-          const data = block.data || block.source?.data;
-          const mimeType = block.mimeType || block.source?.mediaType;
-          if (data && mimeType) {
-            images.push({ mimeType, data, dataUrl: `data:${mimeType};base64,${data}` });
-          }
+          const image = storedImage(block, IMAGE_DIR);
+          if (image) images.push(image);
         }
       }
     }
@@ -1078,6 +1075,49 @@ async function openSession(sessionPath) {
   return { id, modelFallbackMessage };
 }
 
+// ── Self-restart ───────────────────────────────────────────────────────────
+// The server is the parent of every agent turn (and of the shell a tool runs
+// in), so killing it from the outside takes the caller down too whenever the
+// caller is one of those turns. `POST /api/restart` (and `fidere restart`,
+// which just calls it) lets the process replace itself instead: a detached
+// child survives the old process exit, waits for the port to be released, and
+// starts serving. The old process only lets go after the replacement exists,
+// so a failure to spawn leaves the running server in place.
+let restarting = false;
+
+function restartServer() {
+  if (restarting) return;
+  restarting = true;
+  const entry = path.resolve(process.argv[1] || path.join(__dirname, 'server.js'));
+  const args = [entry, ...process.argv.slice(2)];
+  console.log('\n  ↻ Restarting fidere…\n');
+  let child;
+  try {
+    child = spawn(process.execPath, args, {
+      cwd: process.cwd(),
+      env: { ...process.env, FIDERE_RESTARTED: '1' },
+      detached: true,
+      stdio: 'inherit',
+    });
+    child.on('error', (err) => {
+      console.error(`  ⚠️  Could not start the replacement process: ${err.message}`);
+      restarting = false;
+    });
+    child.unref();
+  } catch (err) {
+    console.error(`  ⚠️  Could not start the replacement process: ${err.message}`);
+    restarting = false;
+    return;
+  }
+  // Give the response time to reach the client, then drop the listener. The
+  // child retries the bind while the port is still ours.
+  setTimeout(() => {
+    try { server.close(); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
+    process.exit(0);
+  }, 150);
+}
+
 // ── Router ─────────────────────────────────────────────────────────────────
 
 const server = http.createServer(async (req, res) => {
@@ -1168,6 +1208,25 @@ const server = http.createServer(async (req, res) => {
       activeSessions: activeSessions.size,
       workflows: daemon.status().workflows.length,
     });
+    return;
+  }
+
+  // ── API: Restart the server ──────────────────────────────────────────
+  if (p === '/api/restart' && req.method === 'POST') {
+    if (restarting) {
+      sendJSON(res, 200, { ok: true, restarting: true });
+      return;
+    }
+    // A turn that is streaming would lose its connection and the browser would
+    // never get the final message. Ask the caller to wait or stop it first.
+    const busy = [...activeSessions.values()].filter((entry) => entry.session.isStreaming);
+    if (busy.length > 0) {
+      sendJSON(res, 409, { error: 'A turn is still generating. Wait for it to finish or stop it first.' });
+      return;
+    }
+    res.setHeader('Connection', 'close');
+    sendJSON(res, 200, { ok: true, restarting: true });
+    res.once('finish', () => restartServer());
     return;
   }
 
@@ -1717,12 +1776,15 @@ const server = http.createServer(async (req, res) => {
     fs.stat(raw, (err, st) => {
       if (err || !st.isFile()) { sendJSON(res, 404, { error: 'Not found' }); return; }
       if (st.size > 32 * 1024 * 1024) { sendJSON(res, 413, { error: 'Image too large' }); return; }
+      // Pictures pulled out of transcripts live in the content-addressed store
+      // under .fidere/images: the name IS the hash, so a given URL can never
+      // change and the browser may keep it forever. Anywhere else the agent may
+      // re-shoot the same filename, so a short TTL stays.
+      const immutable = path.dirname(raw) === IMAGE_DIR;
       res.writeHead(200, {
         'Content-Type': type,
         'Content-Length': st.size,
-        // The agent may re-shoot the same filename; a short TTL keeps a
-        // refreshed still from being served out of the disk cache forever.
-        'Cache-Control': 'private, max-age=5',
+        'Cache-Control': immutable ? 'private, max-age=31536000, immutable' : 'private, max-age=5',
         'X-Content-Type-Options': 'nosniff',
       });
       if (req.method === 'HEAD') { res.end(); return; }
@@ -2084,7 +2146,7 @@ if (getPriceStatus().enabled) {
   }
 }
 
-server.listen(PORT, HOST, () => {
+function onListening() {
   const displayHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
   console.log(`\n  🚀 Fidere running at http://${displayHost}:${PORT}\n`);
   console.log(`  Listening on: ${HOST}:${PORT}`);
@@ -2116,4 +2178,21 @@ server.listen(PORT, HOST, () => {
     console.log(`  Shortcut:     ${signIn}`);
     console.log('  Anyone with this value can use the server: do not paste this output publicly.\n');
   }
+}
+
+let listenRetries = 0;
+// A replacement started by /api/restart (FIDERE_RESTARTED=1) can arrive while
+// the old process still holds the port for a few milliseconds, so it waits for
+// the handover instead of exiting. A normal start that finds the port busy
+// should still fail loudly rather than sitting here retrying.
+const MAX_LISTEN_RETRIES = 80; // 20 s at 250 ms
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE' && process.env.FIDERE_RESTARTED === '1' && listenRetries < MAX_LISTEN_RETRIES) {
+    listenRetries += 1;
+    setTimeout(() => server.listen(PORT, HOST, onListening), 250);
+    return;
+  }
+  console.error(`Could not listen on ${HOST}:${PORT}: ${err.message}`);
+  process.exit(1);
 });
+server.listen(PORT, HOST, onListening);

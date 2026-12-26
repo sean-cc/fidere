@@ -2100,6 +2100,61 @@ body.sidebar-resizing .sidebar {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.about-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 4px;
+  border-top: 1px solid var(--border-light);
+}
+.btn-about-restart {
+  padding: 6px 12px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.btn-about-restart:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.btn-about-restart:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.about-restart-status {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ── Load earlier messages (long transcripts render their tail first) ───── */
+.load-earlier {
+  display: flex;
+  justify-content: center;
+  padding: 14px 20px 2px;
+}
+.btn-load-earlier {
+  padding: 5px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.btn-load-earlier:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
 
 /* ── Resume session picker ───────────────────────────────────────────── */
 .resume-item {

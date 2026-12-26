@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { imageExtension, imageReferenceBlock, storeImage } from '../image-store.js';
+import { imageExtension, imageReferenceBlock, storeImage, storedImage } from '../image-store.js';
 import { makePng } from './png-fixture.mjs';
 
 test('supported image types map to an extension', () => {
@@ -53,4 +53,38 @@ test('the reference block carries a path, a size and an instruction to look', ()
 test('no pictures means no block', () => {
   assert.equal(imageReferenceBlock([]), '');
   assert.equal(imageReferenceBlock(undefined), '');
+});
+
+test('an inline image block becomes a stored file plus a URL', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fidere-store-'));
+  try {
+    const png = makePng(30, 20);
+    const block = { type: 'image', mimeType: 'image/png', data: png.toString('base64') };
+    const first = storedImage(block, dir);
+    assert.equal(first.mimeType, 'image/png');
+    assert.match(first.url, /^\/api\/local\?path=/);
+    const file = decodeURIComponent(first.url.slice('/api/local?path='.length));
+    assert.ok(fs.existsSync(file));
+    assert.deepEqual(fs.readFileSync(file), png);
+    // The base64 must not ride along: that duplication is what made a
+    // 500-message session a 16.7 MB response.
+    assert.equal(first.data, undefined);
+    assert.equal(first.dataUrl, undefined);
+    // Same bytes again: same URL, one file on disk.
+    assert.deepEqual(storedImage(block, dir), first);
+    assert.equal(fs.readdirSync(dir).length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an image block with no usable data is dropped instead of throwing', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fidere-store-'));
+  try {
+    assert.equal(storedImage({ type: 'image', mimeType: 'image/png', data: '' }, dir), null);
+    assert.equal(storedImage({ type: 'image' }, dir), null);
+    assert.equal(storedImage(null, dir), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
