@@ -320,7 +320,7 @@ only and is skipped on Linux.
 | GET | `/api/workspace` | `{cwd, name}` for the directory this server was launched in |
 | GET | `/api/sessions` | List sessions across every project, most recent first; each row carries `cwd` and `cwdExists` |
 | POST | `/api/sessions` | Create a session |
-| GET | `/api/sessions/:id` | Session info, its own `cwd`, and messages, plus `modelFallbackMessage` when the SDK had to swap the session's model |
+| GET | `/api/sessions/:id` | Session info, its own `cwd`, and messages (gzipped, `ETag`/304 revalidation; 304 skipped while streaming), plus `modelFallbackMessage` when the SDK had to swap the session's model |
 | GET | `/api/commands?sessionId=:id` | Slash commands |
 | POST | `/api/sessions/:id/prompt` | Send a prompt (SSE) |
 | POST | `/api/sessions/:id/branch` | Branch from a historical user entry |

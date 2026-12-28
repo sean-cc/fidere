@@ -113,6 +113,7 @@ const en = {
   },
 
   'chat.welcome': 'A small agent workspace, built on pi agent',
+  'chat.loadingSession': 'Loading conversation…',
   'chat.timeline': 'Conversation timeline',
   'chat.timelineHint': 'Conversation timeline (↑ / ↓ to navigate)',
   'chat.jumpLatest': 'Jump to latest',
@@ -184,6 +185,7 @@ const en = {
   'err.branchFailed': 'Could not start a branch: {message}',
   'err.compactFailed': 'Compaction failed: {message}',
   'err.createSession': 'Failed to create session. Check your API key configuration.',
+  'err.loadSession': 'Could not load the conversation: {message}',
   'err.connect': 'Could not connect to server. Make sure the server is running and API keys are configured.',
 
   'attach.uploading': 'Uploading…',
@@ -322,6 +324,7 @@ const zhCN = {
   'sessions.info': '会话 {id} · 模型：{model} · {count} 条消息',
 
   'chat.welcome': '基于 pi agent 构建的小型智能体工作台',
+  'chat.loadingSession': '正在加载会话…',
   'chat.timeline': '对话时间轴',
   'chat.timelineHint': '对话时间轴（↑ / ↓ 导航）',
   'chat.jumpLatest': '跳到最新',
@@ -384,6 +387,7 @@ const zhCN = {
   'err.branchFailed': '无法创建分支：{message}',
   'err.compactFailed': '压缩失败：{message}',
   'err.createSession': '创建会话失败。请检查 API 密钥配置。',
+  'err.loadSession': '加载会话失败：{message}',
   'err.connect': '无法连接服务器。请确认服务器正在运行且已配置 API 密钥。',
 
   'attach.uploading': '上传中…',
@@ -522,6 +526,7 @@ const zhTW = {
   'sessions.info': '工作階段 {id} · 模型：{model} · {count} 則訊息',
 
   'chat.welcome': '以 pi agent 打造的小型代理工作區',
+  'chat.loadingSession': '正在載入工作階段…',
   'chat.timeline': '對話時間軸',
   'chat.timelineHint': '對話時間軸（↑ / ↓ 導覽）',
   'chat.jumpLatest': '跳到最新',
@@ -592,6 +597,7 @@ const zhTW = {
   'err.branchFailed': '無法建立分支：{message}',
   'err.compactFailed': '壓縮失敗：{message}',
   'err.createSession': '建立工作階段失敗。請檢查 API 金鑰設定。',
+  'err.loadSession': '載入工作階段失敗：{message}',
   'err.connect': '無法連線到伺服器。請確認伺服器正在執行且已設定 API 金鑰。',
 
   'attach.uploading': '上傳中…',
@@ -730,6 +736,7 @@ const zhHK = {
   'sessions.info': '工作階段 {id} · 模型：{model} · {count} 個訊息',
 
   'chat.welcome': '以 pi agent 打造的小型代理工作區',
+  'chat.loadingSession': '正在載入工作階段…',
   'chat.timeline': '對話時間軸',
   'chat.timelineHint': '對話時間軸（↑ / ↓ 導航）',
   'chat.jumpLatest': '跳到最新',
@@ -784,6 +791,7 @@ const zhHK = {
   'err.branchFailed': '無法建立分支：{message}',
   'err.compactFailed': '壓縮失敗：{message}',
   'err.createSession': '建立工作階段失敗。請檢查 API 金鑰設定。',
+  'err.loadSession': '載入工作階段失敗：{message}',
   'err.connect': '無法連線到伺服器。請確認伺服器正在執行且已設定 API 金鑰。',
 
   'attach.uploading': '上載中…',
@@ -922,6 +930,7 @@ const ja = {
   'sessions.info': 'セッション {id} · モデル: {model} · {count}件のメッセージ',
 
   'chat.welcome': 'pi agent で構築された小さなエージェントワークスペース',
+  'chat.loadingSession': '会話を読み込んでいます…',
   'chat.timeline': '会話タイムライン',
   'chat.timelineHint': '会話タイムライン（↑ / ↓ で移動）',
   'chat.jumpLatest': '最新へ移動',
@@ -984,6 +993,7 @@ const ja = {
   'err.branchFailed': 'ブランチを作成できませんでした: {message}',
   'err.compactFailed': '圧縮に失敗しました: {message}',
   'err.createSession': 'セッションを作成できませんでした。API キーの設定を確認してください。',
+  'err.loadSession': '会話を読み込めませんでした：{message}',
   'err.connect': 'サーバーに接続できません。サーバーが起動しているか、API キーが設定されているか確認してください。',
 
   'attach.uploading': 'アップロード中…',
@@ -1122,6 +1132,7 @@ const ko = {
   'sessions.info': '세션 {id} · 모델: {model} · 메시지 {count}개',
 
   'chat.welcome': 'pi agent로 만든 작은 에이전트 워크스페이스',
+  'chat.loadingSession': '대화를 불러오는 중…',
   'chat.timeline': '대화 타임라인',
   'chat.timelineHint': '대화 타임라인 (↑ / ↓ 로 이동)',
   'chat.jumpLatest': '최신으로 이동',
@@ -1184,6 +1195,7 @@ const ko = {
   'err.branchFailed': '분기를 만들지 못했습니다: {message}',
   'err.compactFailed': '압축 실패: {message}',
   'err.createSession': '세션을 만들지 못했습니다. API 키 설정을 확인하세요.',
+  'err.loadSession': '대화를 불러오지 못했습니다: {message}',
   'err.connect': '서버에 연결할 수 없습니다. 서버가 실행 중인지, API 키가 설정되어 있는지 확인하세요.',
 
   'attach.uploading': '업로드 중…',
@@ -1327,6 +1339,7 @@ const ru = {
   'sessions.info': 'Сессия {id} · модель: {model} · сообщений: {count}',
 
   'chat.welcome': 'Небольшое рабочее пространство агента на базе pi agent',
+  'chat.loadingSession': 'Загрузка беседы…',
   'chat.timeline': 'Хронология диалога',
   'chat.timelineHint': 'Хронология диалога (↑ / ↓ для навигации)',
   'chat.jumpLatest': 'К последнему',
@@ -1399,6 +1412,7 @@ const ru = {
   'err.branchFailed': 'Не удалось создать ветку: {message}',
   'err.compactFailed': 'Не удалось сжать: {message}',
   'err.createSession': 'Не удалось создать сессию. Проверьте настройку API-ключа.',
+  'err.loadSession': 'Не удалось загрузить беседу: {message}',
   'err.connect': 'Не удалось подключиться к серверу. Убедитесь, что сервер запущен и API-ключи настроены.',
 
   'attach.uploading': 'Загрузка…',

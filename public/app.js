@@ -1672,44 +1672,158 @@ function initSidebarResizer() {
   });
 }
 
+// ── Session loading: cache first, then revalidate ─────────────────────────
+// A switch used to cost three round trips (the transcript, a second full copy
+// of the transcript inside loadModelInfo, and the whole session list) with no
+// caching at all — on a remote server every click re-downloaded megabytes.
+// Now a session opened once in this tab is repainted from memory immediately
+// and revalidated in the background; the server answers an unchanged session
+// with 304. The sidebar highlight moves at once and a first visit shows a
+// loading row instead of an inch of nothing.
+const SESSION_CACHE_LIMIT = 12;
+const sessionCache = new Map();   // sid -> { data, at }
+const commandsCache = new Map();  // sid -> slash commands
+let switchSeq = 0;
+
+function rememberSessionData(data) {
+  if (!data?.sessionId) return;
+  sessionCache.delete(data.sessionId);
+  sessionCache.set(data.sessionId, { data, at: Date.now() });
+  while (sessionCache.size > SESSION_CACHE_LIMIT) {
+    sessionCache.delete(sessionCache.keys().next().value);
+  }
+}
+
+function sameSessionSnapshot(a, b) {
+  if (!a || !b) return false;
+  if (Boolean(a.isStreaming) !== Boolean(b.isStreaming)) return false;
+  const am = a.messages || [];
+  const bm = b.messages || [];
+  if (am.length !== bm.length) return false;
+  const al = am[am.length - 1];
+  const bl = bm[bm.length - 1];
+  return (al?.id || '') === (bl?.id || '')
+    && (al?.timestamp || '') === (bl?.timestamp || '')
+    && String(al?.content || '').length === String(bl?.content || '').length
+    && (a.model || '') === (b.model || '')
+    && (a.cwd || '') === (b.cwd || '');
+}
+
+function markActiveSessionInSidebar(sid) {
+  $$('.session-item', sessionList).forEach((el) => {
+    el.classList.toggle('active', el.dataset.sid === sid);
+  });
+}
+
+function renderSessionLoading() {
+  $$('.msg', chatMessages).forEach((el) => el.remove());
+  chatMessages.querySelector('.load-earlier')?.remove();
+  chatMessages.querySelector('.welcome')?.remove();
+  let el = chatMessages.querySelector('.session-loading');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'session-loading';
+    el.setAttribute('role', 'status');
+    el.innerHTML = '<span class="working-spinner" aria-hidden="true"></span><span class="session-loading-text"></span>';
+    chatMessages.appendChild(el);
+  }
+  el.querySelector('.session-loading-text').textContent = t('chat.loadingSession');
+}
+
+function applyModelInfo(data) {
+  const modelName = data.model || 'unknown';
+  state.currentModel = data.currentModel || { provider: '', id: modelName, name: modelName };
+  sidebarModel.textContent = t('sessions.modelLabel', { model: modelName });
+  updateSessionNotice(data.modelFallbackMessage, data.cwd);
+  renderAttachmentTray();
+}
+
+// Paint one session payload (fresh from the server or from the cache).
+function applySessionData(data, { forceScroll = true } = {}) {
+  const sid = data.sessionId;
+  state.sessionId = sid;
+  state.messages = data.messages || [];
+  state.isStreaming = Boolean(data.isStreaming);
+  rememberSessionData(data);
+  chatMessages.querySelector('.session-loading')?.remove();
+  renderAttachmentTray();
+  updateSendState();
+  renderAllMessages({ forceScroll });
+  closeSlashMenu();
+  applyModelInfo(data);
+  setStreaming(state.isStreaming);
+  if (state.isStreaming) {
+    // Reattached to a turn that is still running: keep its details open so
+    // the reasoning/tools stay followable, matching a live send.
+    const lastMsg = state.messages[state.messages.length - 1];
+    const groups = $$('.msg-assistant:not(.msg-working-placeholder)');
+    const lastGroup = groups[groups.length - 1];
+    if (lastMsg?.role === 'assistant' && lastGroup) {
+      setMessageDetailsCollapsed(lastGroup, false);
+    }
+    showNotice(t('sessions.stillGenerating'));
+    if (!chatMessages.querySelector('.msg-working-placeholder')) appendWorkingMessage();
+    startSessionPoll(sid);
+  } else {
+    stopSessionPoll();
+  }
+}
+
+function restoreSessionCommands(sid) {
+  invalidateSessionCommands();
+  const cached = commandsCache.get(sid);
+  if (cached) {
+    state.commands = cached;
+    state.commandsSessionId = sid;
+  }
+  ensureCommands();
+}
+
 window.switchSession = async function (sid) {
   if (sid === state.sessionId) return;
+  const seq = ++switchSeq;
   closeSidebar();
   state.editing = null;
   renderEditBanner();
+  stopSessionPoll();
+  state.sessionId = sid;            // highlight at once, before any network wait
+  markActiveSessionInSidebar(sid);
+  state.pendingAttachments = [];
+  state.uploading = 0;
+  renderAttachmentTray();
+  closeSlashMenu();
+  restoreSessionCommands(sid);
+
+  const cached = sessionCache.get(sid);
+  if (cached) {
+    applySessionData(cached.data, { forceScroll: true });
+  } else {
+    state.messages = [];
+    state.isStreaming = false;
+    setStreaming(false);
+    updateSendState();
+    renderSessionLoading();
+  }
+  // A brand-new session's generated title arrives after this list was built.
+  scheduleTitleRefresh();
+
   try {
     const data = await apiJSON('GET', `api/sessions/${sid}`);
-    state.sessionId = data.sessionId;
-    state.messages = data.messages || [];
-    state.isStreaming = data.isStreaming || false;
-    state.pendingAttachments = [];
-    state.uploading = 0;
-    renderAttachmentTray();
-    updateSendState();
-    renderAllMessages();
-    closeSlashMenu();
-    invalidateSessionCommands();
-    ensureCommands();
-    await loadModelInfo();
-    await loadSessionList();
-    setStreaming(state.isStreaming);
-    if (state.isStreaming) {
-      // Reattached to a turn that is still running: keep its details open so
-      // the reasoning/tools stay followable, matching a live send.
-      const lastMsg = state.messages[state.messages.length - 1];
-      const groups = $$('.msg-assistant:not(.msg-working-placeholder)');
-      const lastGroup = groups[groups.length - 1];
-      if (lastMsg?.role === 'assistant' && lastGroup) {
-        setMessageDetailsCollapsed(lastGroup, false);
-      }
-      showNotice(t('sessions.stillGenerating'));
-      appendWorkingMessage();
-      startSessionPoll(state.sessionId);
+    if (seq !== switchSeq || state.sessionId !== sid) return; // a later click won
+    // The server answers 304 for an unchanged session and the browser hands
+    // back the cached body: nothing to repaint when it matches what is shown.
+    if (cached && sameSessionSnapshot(cached.data, data)) {
+      rememberSessionData(data);
     } else {
-      stopSessionPoll();
+      applySessionData(data);
     }
   } catch (err) {
+    if (seq !== switchSeq || state.sessionId !== sid) return;
     console.error('Failed to switch session:', err);
+    if (!cached) {
+      chatMessages.querySelector('.session-loading')?.remove();
+      showError(t('err.loadSession', { message: err.message }));
+    }
   }
 };
 
@@ -1718,6 +1832,8 @@ window.deleteSession = async function (e, sid) {
   if (!confirm(t('sessions.confirmDelete'))) return;
   try {
     await api('DELETE', `api/sessions/${sid}`);
+    sessionCache.delete(sid);
+    commandsCache.delete(sid);
     if (sid === state.sessionId) {
       state.sessionId = null;
       state.messages = [];
@@ -1736,20 +1852,14 @@ async function createNewSession() {
   renderEditBanner();
   try {
     const data = await apiJSON('POST', 'api/sessions');
-    state.sessionId = data.sessionId;
-    state.messages = data.messages || [];
-    state.pendingAttachments = [];
-    state.uploading = 0;
     stopSessionPoll();
     setStreaming(false);
+    state.pendingAttachments = [];
+    state.uploading = 0;
     renderAttachmentTray();
-    updateSendState();
-    renderAllMessages();
-    closeSlashMenu();
-    invalidateSessionCommands();
-    ensureCommands();
+    restoreSessionCommands(data.sessionId);
+    applySessionData(data);
     await loadSessionList();
-    await loadModelInfo();
   } catch (err) {
     console.error('Failed to create session:', err);
     showError(t('err.createSession'));
@@ -1807,17 +1917,6 @@ function renderSessionPicker() {
 function closeSessionPicker() {
   sessionModal.classList.add('hidden');
   promptInput.focus();
-}
-
-async function loadModelInfo() {
-  try {
-    const data = await apiJSON('GET', `api/sessions/${state.sessionId}`);
-    const modelName = data.model || 'unknown';
-    state.currentModel = data.currentModel || { provider: '', id: modelName, name: modelName };
-    sidebarModel.textContent = t('sessions.modelLabel', { model: modelName });
-    updateSessionNotice(data.modelFallbackMessage, data.cwd);
-    renderAttachmentTray();
-  } catch {}
 }
 
 // Two things about a reopened session can surprise the reader, and both are
@@ -1985,6 +2084,7 @@ function renderAllMessages({ forceScroll = true, expandAll = false } = {}) {
   const existing = $$('.msg', chatMessages);
   existing.forEach(el => el.remove());
   chatMessages.querySelector('.load-earlier')?.remove();
+  chatMessages.querySelector('.session-loading')?.remove();
 
   // Show the welcome screen for an empty session; remove it otherwise.
   const welcome = $('.welcome', chatMessages);
@@ -2087,6 +2187,7 @@ function startSessionPoll(sid) {
       const data = await apiJSON('GET', `api/sessions/${sid}`);
       if (state.sessionId !== sid) return;
       state.messages = data.messages || [];
+      rememberSessionData(data);
       renderAllMessages({ forceScroll: false });
       setStreaming(false);
       await loadSessionList();
@@ -2290,6 +2391,7 @@ async function sendPrompt(message, options = {}) {
     if (state.sessionId !== sid) return;
     // The server has the finished turn: show it instead of the half-streamed one.
     state.messages = data.messages || [];
+    rememberSessionData(data);
     renderAllMessages({ forceScroll: false });
     setStreaming(false);
     await loadSessionList();
@@ -2855,6 +2957,7 @@ function ensureCommands(force = false) {
     } finally {
       commandsPromise = null;
     }
+    commandsCache.set(sessionId, commands);
     if (state.sessionId === sessionId) {
       state.commands = commands;
       state.commandsSessionId = sessionId;
@@ -3138,6 +3241,7 @@ async function compactSession() {
       : t('notice.compacted'));
     const info = await apiJSON('GET', `api/sessions/${state.sessionId}`);
     state.messages = info.messages || [];
+    rememberSessionData(info);
     renderAllMessages();
   } catch (err) {
     showError(t('err.compactFailed', { message: err.message }));
@@ -3744,15 +3848,18 @@ async function init() {
     state.workspace = await apiJSON('GET', 'api/workspace').catch(() => null);
     // The footer version is cosmetic: never let it hold up the chat.
     renderSidebarVersion();
-    // Try to get existing sessions
+    // Try to get existing sessions. This one response also paints the sidebar:
+    // switchSession no longer re-fetches the whole list on every click.
     const sessions = await apiJSON('GET', 'api/sessions');
-    if (sessions && sessions.length > 0) {
+    state.sessions = Array.isArray(sessions) ? sessions : [];
+    if (state.sessions.length > 0) {
+      renderSessionList(state.sessions);
       // The list covers every project (sorted most-recent-first by the server).
       // Resume the latest conversation from this directory when there is one,
       // so launching fidere somewhere new does not silently drop the user into
       // another project's session.
       const here = state.workspace?.cwd;
-      const recentSession = sessions.find(s => here && s.cwd === here) || sessions[0];
+      const recentSession = state.sessions.find(s => here && s.cwd === here) || state.sessions[0];
       await switchSession(recentSession.id);
     } else {
       await createNewSession();

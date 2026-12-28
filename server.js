@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import * as piSdk from '@earendil-works/pi-coding-agent';
 import {
   endpointKey,
@@ -372,9 +373,92 @@ function parseBody(req) {
   });
 }
 
-function sendJSON(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
+// JSON responses over 1 KB are gzipped. A transcript is mostly repeated keys
+// and paths and compresses to roughly a sixth of its size — the difference
+// between "instant" and "waiting" when the server is a remote VM on a modest
+// link. `res.req` is Node's own link to the request, so every existing
+// sendJSON() call gets this without passing the request around.
+function acceptsGzip(req) {
+  return Boolean(req) && /\bgzip\b/i.test(String(req.headers?.['accept-encoding'] || ''));
+}
+
+function sendJSON(res, status, data, extraHeaders = null) {
+  const payload = Buffer.from(JSON.stringify(data), 'utf8');
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', ...(extraHeaders || {}) };
+  let body = payload;
+  if (payload.length >= 1024 && acceptsGzip(res.req)) {
+    try {
+      body = zlib.gzipSync(payload, { level: 4 });
+      headers['Content-Encoding'] = 'gzip';
+      headers['Vary'] = 'Accept-Encoding';
+    } catch { body = payload; }
+  }
+  headers['Content-Length'] = body.length;
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+// Weak comparison, as HTTP requires for If-None-Match: any listed tag (or *),
+// or the same tag with/without its W/ prefix.
+function ifNoneMatch(req, etag) {
+  const header = String(req?.headers?.['if-none-match'] || '');
+  if (!header) return false;
+  const bare = (value) => String(value).trim().replace(/^W\//, '');
+  return header.split(',').some((entry) => {
+    const tag = entry.trim();
+    return tag === '*' || tag === etag || bare(tag) === bare(etag);
+  });
+}
+
+// One ETag per session snapshot. The live counts catch a turn that has not
+// reached disk yet; the file stat catches a writer outside this process. Never
+// trusted while streaming — the last reply is still growing in place.
+function sessionSnapshotKey(entry) {
+  const messages = entry.session.messages || [];
+  let branch = [];
+  try { branch = entry.session.sessionManager.getBranch() || []; } catch {}
+  const lastBranch = branch[branch.length - 1];
+  const m = entry.session.model;
+  const parts = [
+    messages.length,
+    lastBranch?.id || '',
+    m?.provider || '',
+    m?.id || '',
+    entry.modelFallbackMessage || '',
+    entry.session.isStreaming ? 'streaming' : 'idle',
+  ];
+  try {
+    const file = entry.session.sessionManager.getSessionFile?.();
+    if (file) {
+      const st = fs.statSync(file);
+      parts.push(st.size, Math.trunc(st.mtimeMs));
+    }
+  } catch {}
+  return parts.join('|');
+}
+
+function etagFor(key) {
+  return `W/"${createHash('sha1').update(key).digest('hex')}"`;
+}
+
+// Formatting a 500-message session takes about half a second: it walks every
+// branch entry and decodes/hashes every stored picture. The result only changes
+// when the transcript does, so keep the last one per open session — a second
+// visit skips the work entirely even when the client has no cached copy (a new
+// browser, another device). Skipped while streaming: the growing last message
+// keeps its length and timestamp, so a cached body would freeze it mid-sentence.
+function formattedMessagesFor(entry, snapshotKey) {
+  const cached = entry.formattedCache;
+  if (!entry.session.isStreaming && cached && cached.key === snapshotKey) return cached.messages;
+  const entryIdByMessage = new Map();
+  for (const branchEntry of entry.session.sessionManager.getBranch()) {
+    if (branchEntry.type === 'message' && branchEntry.message) {
+      entryIdByMessage.set(branchEntry.message, branchEntry.id);
+    }
+  }
+  const messages = formatMessages(entry.session.messages || [], entryIdByMessage);
+  if (!entry.session.isStreaming) entry.formattedCache = { key: snapshotKey, messages };
+  return messages;
 }
 
 // ── Access control ─────────────────────────────────────────────────────────
@@ -637,8 +721,14 @@ function stripAttachmentMarkers(text) {
     .trim();
 }
 
-function serveStatic(res, urlPath) {
-  // Security: prevent directory traversal
+// Static assets get an ETag so a reload revalidates in one 304 instead of
+// re-downloading app.js (134 KB) and style.css (59 KB); script/style/html are
+// gzipped for the first load. `no-cache` keeps the browser from serving a
+// stale bundle without asking, which is what would happen with a long TTL and
+// no content hash in the file names.
+const COMPRESSIBLE_EXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt', '.map', '.md']);
+
+function serveStatic(req, res, urlPath) {
   const publicDir = path.resolve(path.join(__dirname, 'public'));
   let filePath = path.join(publicDir, urlPath === '/' ? 'index.html' : urlPath);
   filePath = path.resolve(filePath);
@@ -649,29 +739,41 @@ function serveStatic(res, urlPath) {
     return;
   }
 
-  const ext = path.extname(filePath);
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
-      // SPA fallback: serve index.html for non-file routes
-      fs.readFile(path.join(publicDir, 'index.html'), (err2, data2) => {
-        if (err2) { res.writeHead(404); res.end('Not Found'); return; }
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
-        });
-        res.end(data2);
+  const sendFile = (target, fallback) => {
+    fs.stat(target, (statErr, st) => {
+      if (statErr || !st.isFile()) {
+        if (fallback) { sendFile(fallback, null); return; }
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+      const etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+      const headers = { 'Cache-Control': 'no-cache', ETag: etag };
+      if (ifNoneMatch(req, etag)) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      fs.readFile(target, (err, data) => {
+        if (err) { res.writeHead(404); res.end('Not Found'); return; }
+        const ext = path.extname(target);
+        const outHeaders = { 'Content-Type': MIME[ext] || 'application/octet-stream', ...headers };
+        let body = data;
+        if (COMPRESSIBLE_EXT.has(ext) && data.length >= 1024 && acceptsGzip(req)) {
+          try {
+            body = zlib.gzipSync(data, { level: 4 });
+            outHeaders['Content-Encoding'] = 'gzip';
+            outHeaders['Vary'] = 'Accept-Encoding';
+          } catch { body = data; }
+        }
+        outHeaders['Content-Length'] = body.length;
+        res.writeHead(200, outHeaders);
+        res.end(body);
       });
-      return;
-    }
-    // No ETag/Last-Modified is sent, so heuristic caching would silently pin
-    // a stale app.js/style.css in the browser after an edit. Force a
-    // conditional-free revalidation on every load instead.
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-cache',
     });
-    res.end(data);
-  });
+  };
+
+  sendFile(filePath, path.join(publicDir, 'index.html'));
 }
 
 function blockToText(block) {
@@ -985,7 +1087,21 @@ const sessionTitles = createSessionTitles({
 // names these `path`, `created` and `modified` (Date objects); older names are
 // kept as fallbacks so the list keeps working if the SDK renames them again —
 // when this mapping drops the timestamps, the sidebar silently shows no dates.
+// The sidebar refresh and several routes call this repeatedly, and with a
+// hundred-plus sessions scanning every transcript costs around half a second
+// each time. A short TTL absorbs bursts (title polling, a rename followed by
+// a list refresh); writes that change the list invalidate it immediately.
+const SESSION_LIST_TTL_MS = 2500;
+let sessionListCache = null; // { at, value }
+
+function invalidateSessionListCache() {
+  sessionListCache = null;
+}
+
 async function listSessionSummaries() {
+  if (sessionListCache && Date.now() - sessionListCache.at < SESSION_LIST_TTL_MS) {
+    return sessionListCache.value;
+  }
   const sessions = await listAllSessions();
   const formatted = sessions.map((s) => {
     const id = s.id || s.sessionId;
@@ -1023,6 +1139,7 @@ async function listSessionSummaries() {
     // seconds instead of keeping its first line until the next click.
     s.titlePending = sessionTitles.isPending(s.id);
   }
+  sessionListCache = { at: Date.now(), value: formatted };
   return formatted;
 }
 
@@ -1491,8 +1608,22 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/sessions' && req.method === 'POST') {
     try {
       const entry = await getOrCreateSession(null);
+      invalidateSessionListCache();
       const msgs = formatMessages(entry.session.messages || []);
-      sendJSON(res, 201, { sessionId: entry.session.sessionId, messages: msgs });
+      const m = entry.session.model;
+      let sessionCwd = CWD;
+      try { sessionCwd = entry.session.sessionManager.getCwd() || CWD; } catch {}
+      // Same shape as GET /api/sessions/:id for the fields the UI needs to
+      // paint the model selector — without a second round trip for them.
+      sendJSON(res, 201, {
+        sessionId: entry.session.sessionId,
+        cwd: sessionCwd,
+        messages: msgs,
+        isStreaming: false,
+        model: m?.name || m?.id || 'unknown',
+        currentModel: m ? { provider: m.provider, id: m.id, name: m.name || m.id, input: m.input || ['text'] } : null,
+        modelFallbackMessage: entry.modelFallbackMessage || null,
+      });
     } catch (err) {
       sendJSON(res, 500, { error: err.message });
     }
@@ -1538,13 +1669,23 @@ const server = http.createServer(async (req, res) => {
         const { id } = await openSession(found.path);
         entry = activeSessions.get(id);
       }
-      const entryIdByMessage = new Map();
-      for (const branchEntry of entry.session.sessionManager.getBranch()) {
-        if (branchEntry.type === 'message' && branchEntry.message) {
-          entryIdByMessage.set(branchEntry.message, branchEntry.id);
+      // A session the browser has opened before revalidates with its ETag: 304,
+      // no formatting, no bytes. Must stay before the expensive formatting.
+      const streaming = Boolean(entry.session.isStreaming);
+      const snapshotKey = sessionSnapshotKey(entry);
+      const etag = streaming ? null : etagFor(snapshotKey);
+      if (etag) {
+        res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', etag);
+        if (ifNoneMatch(req, etag)) {
+          res.writeHead(304);
+          res.end();
+          return;
         }
+      } else {
+        res.setHeader('Cache-Control', 'no-store');
       }
-      const msgs = formatMessages(entry.session.messages || [], entryIdByMessage);
+      const msgs = formattedMessagesFor(entry, snapshotKey);
       const m = entry.session.model;
       // A session file can name a model that no longer exists; the SDK then
       // silently picks another one (possibly far more expensive). Report it so
@@ -2092,6 +2233,7 @@ const server = http.createServer(async (req, res) => {
         manager = SessionManager.open(found.path);
       }
       manager.appendSessionInfo(title);
+      invalidateSessionListCache();
       // A manual name wins, so the generated title is dropped: clearing the
       // name later should ask for a fresh one instead of showing the old guess.
       if (title) sessionTitles.clearGenerated(sid);
@@ -2113,6 +2255,7 @@ const server = http.createServer(async (req, res) => {
       activeSessions.delete(sid);
     }
     sessionTitles.forget(sid);
+    invalidateSessionListCache();
     // Also try to delete the file
     try {
       const found = await findSessionInfo(sid);
@@ -2125,7 +2268,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── Static files / SPA fallback ──────────────────────────────────────
-  serveStatic(res, p);
+  serveStatic(req, res, p);
 });
 
 // Start the vendor price check before accepting requests. Requests that arrive

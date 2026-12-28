@@ -2134,6 +2134,17 @@ body.sidebar-resizing .sidebar {
   overflow-wrap: anywhere;
 }
 
+/* ── Loading a session (first visit, nothing cached yet) ────────────────── */
+.session-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 20px;
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
 /* ── Load earlier messages (long transcripts render their tail first) ───── */
 .load-earlier {
   display: flex;

@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.2.5 — 2026-12-28
+
+### Switching sessions on a slow link
+
+Every sidebar click re-downloaded the conversation. `switchSession()` fetched
+the transcript, `loadModelInfo()` fetched the same transcript a second time
+just for the model name, and `loadSessionList()` pulled the whole 117-session
+list — three requests, none cached. On a remote server that read as "clicked,
+nothing happened" for as long as the transfer took.
+
+- The UI keeps the last 12 sessions opened in this tab in memory. A session
+  opened once repaints from cache on click — synchronously, before any network
+  round trip — and revalidates in the background; the sidebar highlight moves
+  at once and a first visit shows a "Loading conversation…" row instead of a
+  blank screen. A late response from an earlier click is dropped.
+- `GET /api/sessions/:id` carries an ETag (message/branch counts, model, the
+  session file's size/mtime; never while streaming) and answers a matching
+  `If-None-Match` with 304 and no body, so a return visit transfers response
+  headers only. Formatting is cached per open session, so a second visit skips
+  re-hashing every picture even from a fresh browser.
+- JSON responses over 1 KB are gzipped: a 504-message transcript goes from
+  1.5 MB to 517 KB on the wire.
+- Static assets get ETag revalidation and gzip (`app.js` 143 KB → 40 KB;
+  a reload usually answers 304).
+- The session list is cached for 2.5 s server-side (invalidated on
+  create/delete/rename); switching no longer fetches it at all, and the model
+  line comes from the transcript response instead of a second request.
+  `POST /api/sessions` now carries the same model/cwd fields.
+
+- `public/app.js`: `sessionCache`, `applySessionData()`, `renderSessionLoading()`
+- `server.js`: `sendJSON()` gzip, `ifNoneMatch()`, `sessionSnapshotKey()`,
+  `formattedMessagesFor()`, `serveStatic()` ETag/gzip, list TTL cache
+- `chat.loadingSession` / `err.loadSession` in all seven locales
+
 ## 1.2.4 — 2026-12-26
 
 ### Restart without killing the caller
